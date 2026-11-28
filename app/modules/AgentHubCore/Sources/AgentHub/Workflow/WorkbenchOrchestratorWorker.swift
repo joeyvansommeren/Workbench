@@ -71,21 +71,34 @@ public actor WorkbenchOrchestratorWorker: OrchestratorWorkerLaunching {
     guard let provider = driver(for: launch.attempt.provider) else {
       return .requiresAttention(.providerUnavailable)
     }
-    guard let authorization = try await authorizer.authorizeWorker(launch),
-      Self.originMatches(authorization.origin, snapshot: launch.snapshot)
-    else { return .requiresAttention(.worktreeApprovalRequired) }
     let plan = launch.plan
     guard Self.validCommit(plan.baseCommitID),
       launch.attempt.baseCommitID?.utf8.elementsEqual(plan.baseCommitID.utf8) == true
     else { return .requiresAttention(.worktreeApprovalRequired) }
 
-    let path = try await resolvedLaunchPath(
-      plan, reuse: authorization.reuseOwnedWorktree, isRetry: launch.attempt.predecessorID != nil)
-    guard try currentCheckoutContainsBase(plan) else {
+    let authorization: OrchestratorWorkerAuthorization
+    let path: String
+    do {
+      try Task.checkCancellation()
+      guard let granted = try await authorizer.authorizeWorker(launch),
+        Self.originMatches(granted.origin, snapshot: launch.snapshot)
+      else { return .requiresAttention(.worktreeApprovalRequired) }
+      authorization = granted
+      try Task.checkCancellation()
+      path = try await resolvedLaunchPath(
+        plan, reuse: authorization.reuseOwnedWorktree, isRetry: launch.attempt.predecessorID != nil)
+      guard try currentCheckoutContainsBase(plan) else {
+        return .requiresAttention(.worktreeApprovalRequired)
+      }
+      try Task.checkCancellation()
+    } catch is CancellationError {
+      return .stopped
+    } catch {
+      // The provider has not been called. Correct the checkout or approval
+      // instead of asking recovery to find a process that could not start.
       return .requiresAttention(.worktreeApprovalRequired)
     }
     let branch = WorktreeBranch(name: plan.branchName, path: plan.worktreePath, isWorktree: true)
-    try Task.checkCancellation()
     return try await provider.start(attempt: launch.attempt, worktree: branch,
       launchPath: path, authorization: authorization)
   }
