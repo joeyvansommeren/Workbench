@@ -92,7 +92,7 @@ final class GitHubPromptLibrary {
       let decoded = try? decoder.decode([GitHubPromptTemplate].self, from: data),
       !decoded.isEmpty
     {
-      templates = Self.mergingMissingBuiltIns(into: decoded)
+      templates = Self.mergingMissingBuiltIns(into: decoded.map(Self.migrateStockFollowUp))
     } else {
       templates = Self.defaultTemplates
     }
@@ -180,6 +180,21 @@ final class GitHubPromptLibrary {
     defaults.set(data, forKey: DefaultsKey.templates)
   }
 
+  private static func migrateStockFollowUp(_ template: GitHubPromptTemplate) -> GitHubPromptTemplate {
+    let legacyPrompt: String
+    switch template.builtInKind {
+    case .fixCI: legacyPrompt = legacyFixCIPrompt
+    case .resolveComments: legacyPrompt = legacyResolveCommentsPrompt
+    case .independentReview, nil: return template
+    }
+    guard template.prompt == legacyPrompt,
+      let current = defaultTemplates.first(where: { $0.id == template.id && $0.builtInKind == template.builtInKind })
+    else { return template }
+    var migrated = template
+    migrated.prompt = current.prompt
+    return migrated
+  }
+
   private static func mergingMissingBuiltIns(
     into templates: [GitHubPromptTemplate]
   ) -> [GitHubPromptTemplate] {
@@ -193,6 +208,25 @@ final class GitHubPromptLibrary {
 
   static let defaultSharedInstructions = """
     Follow all repository and machine-level agent instructions. Keep the configured work log, including Obsidian status notes when configured, up to date at task start, important decisions, validation, and completion.
+    """
+
+  // Saved on first launch by earlier versions. Match the complete body to preserve edited prompts.
+  private static let legacyFixCIPrompt = """
+    Fix the failing CI for {{pull_request_title}} (#{{pull_request_number}}) in {{repository}}.
+    Pull request: {{pull_request_url}}
+
+    Use `gh pr view {{pull_request_url}}` and `gh pr checks {{pull_request_url}}` to inspect the current head and failing checks. Read the failing GitHub Actions logs and repository instructions before editing. Verify that the active checkout or worktree is on the pull request head branch before changing files. Implement the smallest correct fix and run the relevant local validation.
+
+    Do not merge or approve the pull request. Do not push unless the user or active workflow policy explicitly authorizes it. Report the root cause, changed files, validation results, and anything still failing.
+    """
+
+  private static let legacyResolveCommentsPrompt = """
+    Resolve the actionable review comments for {{pull_request_title}} (#{{pull_request_number}}) in {{repository}}.
+    Pull request: {{pull_request_url}}
+
+    Inspect the latest review state and unresolved threads with `gh`. Read the repository instructions, verify that the active checkout or worktree is on the pull request head branch, and understand each comment before editing. Implement the requested changes where they are correct, run relevant validation, and explain clearly when a comment should not be applied.
+
+    Resolve a GitHub review thread only after its request is fully addressed and verified. Do not dismiss unaddressed feedback, merge the pull request, or push unless the user or active workflow policy explicitly authorizes it. Summarize every handled thread, code change, and validation result.
     """
 
   static let defaultTemplates: [GitHubPromptTemplate] = [
@@ -218,27 +252,17 @@ final class GitHubPromptLibrary {
     GitHubPromptTemplate(
       id: "fix-ci",
       name: "Fix CI issues",
-      prompt: """
-        Fix the failing CI for {{pull_request_title}} (#{{pull_request_number}}) in {{repository}}.
-        Pull request: {{pull_request_url}}
-
-        Use `gh pr view {{pull_request_url}}` and `gh pr checks {{pull_request_url}}` to inspect the current head and failing checks. Read the failing GitHub Actions logs and repository instructions before editing. Verify that the isolated checkout was created from the pull request head before changing files. Implement the smallest correct fix and run the relevant local validation.
-
-        Do not merge or approve the pull request. Do not push unless the user or active workflow policy explicitly authorizes it. Report the root cause, changed files, validation results, and anything still failing.
-        """,
+      prompt: legacyFixCIPrompt.replacingOccurrences(
+        of: "the active checkout or worktree is on the pull request head branch",
+        with: "the isolated checkout was created from the pull request head"),
       builtInKind: .fixCI
     ),
     GitHubPromptTemplate(
       id: "resolve-comments",
       name: "Resolve review comments",
-      prompt: """
-        Resolve the actionable review comments for {{pull_request_title}} (#{{pull_request_number}}) in {{repository}}.
-        Pull request: {{pull_request_url}}
-
-        Inspect the latest review state and unresolved threads with `gh`. Read the repository instructions, verify that the isolated checkout was created from the pull request head, and understand each comment before editing. Implement the requested changes where they are correct, run relevant validation, and explain clearly when a comment should not be applied.
-
-        Resolve a GitHub review thread only after its request is fully addressed and verified. Do not dismiss unaddressed feedback, merge the pull request, or push unless the user or active workflow policy explicitly authorizes it. Summarize every handled thread, code change, and validation result.
-        """,
+      prompt: legacyResolveCommentsPrompt.replacingOccurrences(
+        of: "the active checkout or worktree is on the pull request head branch",
+        with: "the isolated checkout was created from the pull request head"),
       builtInKind: .resolveComments
     ),
   ]
