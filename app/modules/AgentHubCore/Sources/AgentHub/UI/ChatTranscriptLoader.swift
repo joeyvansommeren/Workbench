@@ -25,6 +25,7 @@ final class ChatTranscriptLoader {
   private(set) var items: [ChatTranscriptItem] = []
   /// Queue and background-task facts for the whole file (not window-capped).
   private(set) var runtime = ChatTranscriptRuntime()
+  private(set) var hasEarlierItems = false
   private(set) var phase: Phase = .noTranscript
   private(set) var path: String?
 
@@ -47,6 +48,7 @@ final class ChatTranscriptLoader {
       path = newPath
       items = []
       runtime = ChatTranscriptRuntime()
+      hasEarlierItems = false
       phase = newPath == nil ? .noTranscript : .loading
     }
     guard let newPath else {
@@ -67,10 +69,12 @@ final class ChatTranscriptLoader {
     case .missing:
       items = []
       runtime = ChatTranscriptRuntime()
+      hasEarlierItems = false
       phase = .missing
-    case .loaded(let latest, let latestRuntime):
+    case .loaded(let latest, let latestRuntime, let hasEarlierItems):
       if latest != items { items = latest }
       if latestRuntime != runtime { runtime = latestRuntime }
+      self.hasEarlierItems = hasEarlierItems
       phase = .ready
     }
   }

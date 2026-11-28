@@ -86,6 +86,31 @@ struct ChatTranscriptReaderTests {
     #expect(kinds(reset.items) == [.user("fresh")])
   }
 
+  @Test("Earlier history is disclosed only after items are dropped and resets when the file is replaced")
+  func earlierHistoryDisclosure() async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("chat-\(UUID().uuidString).jsonl")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try (userLine("one") + userLine("two")).write(to: url, atomically: true, encoding: .utf8)
+    let reader = ChatTranscriptReader(maxItems: 2)
+    let exactlyFull = await reader.load(at: url.path, provider: .claude)
+    #expect(!exactlyFull.hasEarlierItems)
+    #expect(kinds(exactlyFull.items) == [.user("one"), .user("two")])
+
+    let handle = try FileHandle(forWritingTo: url)
+    try handle.seekToEnd()
+    try handle.write(contentsOf: Data(userLine("three").utf8))
+    try handle.close()
+    let trimmed = await reader.load(at: url.path, provider: .claude)
+    #expect(trimmed.hasEarlierItems)
+    #expect(kinds(trimmed.items) == [.user("two"), .user("three")])
+    #expect(await reader.load(at: url.path, provider: .claude).hasEarlierItems)
+
+    try userLine("replacement").write(to: url, atomically: true, encoding: .utf8)
+    let replaced = await reader.load(at: url.path, provider: .claude)
+    #expect(!replaced.hasEarlierItems)
+    #expect(kinds(replaced.items) == [.user("replacement")])
+  }
+
   @Test("Codex: injected context is dropped, exec commands become tool steps")
   func codexLines() {
     let lines = [
