@@ -68,6 +68,7 @@ public actor WorkbenchOrchestratorWorker: OrchestratorWorkerLaunching {
     let pendingID = launch.attempt.pendingLaunchID
     guard launching.insert(pendingID).inserted else { return .uncertain }
     defer { launching.remove(pendingID) }
+    guard !Task.isCancelled else { return .notLaunched }
     guard let provider = driver(for: launch.attempt.provider) else {
       return .requiresAttention(.providerUnavailable)
     }
@@ -79,7 +80,6 @@ public actor WorkbenchOrchestratorWorker: OrchestratorWorkerLaunching {
     let authorization: OrchestratorWorkerAuthorization
     let path: String
     do {
-      try Task.checkCancellation()
       let grant = try await authorizer.authorizeWorker(launch)
       try Task.checkCancellation()
       guard let granted = grant,
