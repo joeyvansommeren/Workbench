@@ -40,7 +40,10 @@ private actor SuspendedResultSource: ResultSourceInspecting {
   private var response: CheckedContinuation<ResultSourceSnapshot, Never>?
 
   func inspect(projectPath: String) async -> ResultSourceSnapshot {
-    await withCheckedContinuation { continuation in
+    guard projectPath == "/tmp/work" else {
+      return ResultSourceSnapshot(worktreePath: projectPath, repositoryPath: "/tmp/main", identity: "new")
+    }
+    return await withCheckedContinuation { continuation in
       response = continuation
       started?.resume()
       started = nil
@@ -134,6 +137,28 @@ struct SessionResultViewModelTests {
     #expect(saved.freshness(comparedTo: model.source?.identity) == .unknown)
   }
 
+  @Test func correctionScopeIsRecheckedAfterSourceInspection() async throws {
+    let store = ResultTestStore()
+    let library = SessionResultLibrary(store: store)
+    let source = SuspendedResultSource()
+    let model = SessionResultViewModel(recipeStore: store, sourceService: source)
+    let result = SessionResult(provider: .codex, sessionID: "s", projectPath: "/tmp/work")
+    try await library.save(result)
+    var current = true
+    let saving = Task {
+      await model.decide(.changesRequested, result: result, correction: "Change the heading", library: library) {
+        current
+      }
+    }
+    await source.waitForInspection()
+    current = false
+    await source.finish(with: ResultSourceSnapshot(
+      worktreePath: "/tmp/work", repositoryPath: "/tmp/main", identity: "content"))
+    await saving.value
+    #expect(library.records[result.id]?.decision == SessionProductDecision.none)
+    #expect(library.records[result.id]?.correction.isEmpty == true)
+  }
+
   @Test func activityInvalidatesPreviouslyCheckedSource() async {
     let model = SessionResultViewModel(recipeStore: nil, sourceService: ResultTestSource(identity: "content"))
     await model.load(projectPath: "/tmp/work")
@@ -148,6 +173,7 @@ struct SessionResultViewModelTests {
     let model = SessionResultViewModel(recipeStore: nil, sourceService: source)
     let task = Task { await model.load(projectPath: "/tmp/work") }
     await source.waitForInspection()
+    #expect(!model.hasResolvedRecipe(for: "/tmp/work"))
     model.invalidateSource()
     await source.finish(with: ResultSourceSnapshot(
       worktreePath: "/tmp/work", repositoryPath: "/tmp/main", identity: "earlier content",
@@ -155,6 +181,28 @@ struct SessionResultViewModelTests {
     await task.value
     #expect(model.source?.identity == nil)
     #expect(model.source?.gitContent == ResultSourceSnapshot.GitContent.unknown)
+    #expect(model.hasResolvedRecipe(for: "/tmp/work"))
+    #expect(!model.hasResolvedRecipe(for: "/tmp/other"))
+    #expect(model.recipe == nil)
+  }
+
+  @Test func supersededProjectLookupCannotRestoreThePriorRecipeContext() async {
+    let store = ResultTestStore()
+    let recipe = ProjectLaunchRecipe(
+      repositoryPath: "/tmp/main", workingSubdirectory: "web", destination: "index.html")
+    await store.saveProjectLaunchRecipe(recipe)
+    let source = SuspendedResultSource()
+    let model = SessionResultViewModel(recipeStore: store, sourceService: source)
+    let earlier = Task { await model.load(projectPath: "/tmp/work") }
+    await source.waitForInspection()
+    #expect(await model.load(projectPath: "/tmp/other"))
+    await source.finish(with: ResultSourceSnapshot(
+      worktreePath: "/tmp/work", repositoryPath: "/tmp/main", identity: "old"))
+    #expect(!(await earlier.value))
+    #expect(!model.hasResolvedRecipe(for: "/tmp/work"))
+    #expect(model.hasResolvedRecipe(for: "/tmp/other"))
+    #expect(model.source?.projectPath == "/tmp/other")
+    #expect(model.recipe == recipe)
   }
 
   @Test func editingAnAcceptedResultInvalidatesItsDecision() async throws {
@@ -644,6 +692,8 @@ struct LaunchRecipeRecoveryTests {
     result.destination = "http://localhost:3000/new"
     await model.open(result: result)
     #expect(model.recipe == nil && model.suggestedRecipe == nil)
+    #expect(!model.hasResolvedRecipe(for: "/tmp/work"))
+    #expect(!model.hasResolvedRecipe(for: "/tmp/other"))
     #expect(model.error != nil)
     #expect(opener.urls.isEmpty && server.launches.isEmpty)
   }

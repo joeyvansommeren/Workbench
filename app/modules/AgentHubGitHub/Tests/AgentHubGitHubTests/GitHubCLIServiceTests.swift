@@ -81,23 +81,28 @@ struct GitHubCLIServiceParsingTests {
     #expect(check.id == "Tests|test|https://github.com/test/repo/actions/runs/1/job/2")
   }
 
-  @Test("Decodes the optional merge state returned by gh pr view")
-  func decodesPullRequestMergeState() throws {
+  @Test("Decodes the optional merge state and fork head returned by gh pr view")
+  func decodesPullRequestMergeStateAndForkHead() throws {
     let json = """
       {
         "number": 7, "title": "Change", "state": "OPEN", "url": "https://github.com/test/repo/pull/7",
         "headRefName": "feature", "headRefOid": "head", "baseRefName": "main", "isDraft": false,
         "additions": 1, "deletions": 0, "changedFiles": 1, "mergeable": "MERGEABLE",
-        "mergeStateStatus": "CLEAN"
+        "mergeStateStatus": "CLEAN",
+        "headRepository": {"id": "repo-id", "name": "repo"},
+        "headRepositoryOwner": {"id": "user-id", "login": "fork-owner"},
+        "isCrossRepository": true
       }
       """
     let decoder = JSONDecoder()
     let request = try decoder.decode(GitHubPullRequest.self, from: Data(json.utf8))
-    let previousResponse = json.replacingOccurrences(of: ",\n  \"mergeStateStatus\": \"CLEAN\"", with: "")
+    let previousResponse = json.replacingOccurrences(of: "  \"mergeStateStatus\": \"CLEAN\",\n", with: "")
     let previousRequest = try decoder.decode(GitHubPullRequest.self, from: Data(previousResponse.utf8))
     #expect(request.mergeabilityKind == .mergeable)
     #expect(request.mergeStateStatus == "CLEAN")
     #expect(previousRequest.mergeStateStatus == nil)
+    #expect(request.isCrossRepository == true)
+    #expect(request.headRepositoryIdentity(host: "github.com") == .init(owner: "fork-owner", repository: "repo"))
   }
 
   @Test("current branch no-PR message is recognized")

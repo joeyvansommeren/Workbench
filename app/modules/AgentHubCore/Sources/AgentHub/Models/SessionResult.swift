@@ -31,7 +31,7 @@ struct SessionResultDecisionSnapshot: Equatable, Sendable {
   let freshness: SessionResultFreshness
 }
 
-struct SessionResultAlternative: Codable, Equatable, Identifiable, Sendable {
+struct SessionResultAlternative: Codable, Hashable, Identifiable, Sendable {
   var id = UUID()
   var name: String
   var destination: String

@@ -136,6 +136,13 @@ public actor SessionFileWatcher {
       hookPending: hookPendingInfo,
       permissionMode: hookPermissionMode
     )
+    // Preserve the current blocker on silent attach, even if a later observation clears it briefly.
+    var lastObservedApproval = ApprovalRequestKey(state: initialState).map {
+      BlockingNotificationPolicy.Event.claudeToolRequest(sessionID: sessionId, request: $0)
+    }
+    if let lastObservedApproval {
+      _ = BlockingNotificationPolicy.shared.claim(lastObservedApproval)
+    }
 
     // Emit initial state
     stateSubject.send(StateUpdate(sessionId: sessionId, state: initialState))
@@ -218,6 +225,9 @@ public actor SessionFileWatcher {
           hookPending: hookPendingInfo,
           permissionMode: hookPermissionMode
         )
+        self.notifyChangedApproval(
+          state: updatedState, previousEvent: &lastObservedApproval,
+          sessionId: sessionId, projectPath: projectPath)
         // Keep lastEmittedStatus in sync to prevent redundant emissions from status timer.
         lastEmittedStatus = updatedState.status
 
@@ -284,7 +294,6 @@ public actor SessionFileWatcher {
         }
 
         // Re-evaluate status based on current time
-        let previousStatus = lastEmittedStatus
         let derivedStatusBeforeUpdate = parseResult.currentStatus
         SessionJSONLParser.updateCurrentStatus(&parseResult, approvalTimeoutSeconds: timeout)
         if parseResult.currentStatus != derivedStatusBeforeUpdate {
@@ -295,12 +304,12 @@ public actor SessionFileWatcher {
           hookPending: hookPendingInfo,
           permissionMode: hookPermissionMode
         )
+        self.notifyChangedApproval(
+          state: updatedState, previousEvent: &lastObservedApproval,
+          sessionId: sessionId, projectPath: projectPath)
 
         // Only emit if status actually changed
         if updatedState.status != lastEmittedStatus || storedInfoNeedsUpdate {
-          self.notifyApprovalTransition(
-            from: previousStatus, to: updatedState, sessionId: sessionId, filePath: filePath)
-
           lastEmittedStatus = updatedState.status
           storedInfoNeedsUpdate = true
 
@@ -335,7 +344,6 @@ public actor SessionFileWatcher {
     // `hookPendingInfo`, the local var captured by the DispatchSource event
     // handlers, is updated without data races.
     if let hookSidecarWatcher {
-      let notifiedRef = Notified()
       let cancellable = hookSidecarWatcher.updates
         .filter { $0.sessionId == sessionId }
         .sink { [weak self] update in
@@ -349,9 +357,9 @@ public actor SessionFileWatcher {
               hookPending: hookPendingInfo,
               permissionMode: hookPermissionMode
             )
-            self.notifySidecarApprovalIfNeeded(
-              request: update.info, state: updatedState, history: notifiedRef,
-              sessionId: sessionId, filePath: filePath)
+            self.notifyChangedApproval(
+              state: updatedState, previousEvent: &lastObservedApproval,
+              sessionId: sessionId, projectPath: projectPath)
             lastEmittedStatus = updatedState.status
             Task { @MainActor in
               self.stateSubject.send(StateUpdate(sessionId: sessionId, state: updatedState))
@@ -621,6 +629,7 @@ public actor SessionFileWatcher {
     forTool toolName: String?,
     permissionMode: String?
   ) -> Bool {
+    if let toolName, SessionInteractiveInputTool.matches(toolName) { return false }
     switch permissionMode {
     case "auto", "bypassPermissions":
       return true
@@ -632,46 +641,27 @@ public actor SessionFileWatcher {
     }
   }
 
-  private nonisolated func notifyApprovalTransition(
-    from previousStatus: SessionStatus, to state: SessionMonitorState,
-    sessionId: String, filePath: String
+  private nonisolated func notifyChangedApproval(
+    state: SessionMonitorState, previousEvent: inout BlockingNotificationPolicy.Event?,
+    sessionId: String, projectPath: String
   ) {
-    guard case .awaitingApproval(let tool) = state.status,
-      !isAwaitingApproval(previousStatus) else { return }
-    sendApprovalNotification(tool: tool, state: state, sessionId: sessionId, filePath: filePath)
-  }
-
-  private nonisolated func notifySidecarApprovalIfNeeded(
-    request: SessionJSONLParser.PendingToolInfo?, state: SessionMonitorState,
-    history: Notified, sessionId: String, filePath: String
-  ) {
-    guard let request else {
-      history.lastNotifiedToolUseId = nil
+    guard case .awaitingApproval = state.status, let request = state.pendingToolUse else {
+      previousEvent = nil
       return
     }
-    guard isAwaitingApproval(state.status),
-      history.lastNotifiedToolUseId != request.toolUseId else { return }
-    history.lastNotifiedToolUseId = request.toolUseId
-    sendApprovalNotification(
-      tool: request.toolName, state: state, sessionId: sessionId, filePath: filePath)
-  }
+    let event = BlockingNotificationPolicy.Event.claudeToolRequest(
+      sessionID: sessionId, request: ApprovalRequestKey(pending: request))
+    guard event != previousEvent else { return }
+    previousEvent = event
+    guard BlockingNotificationPolicy.shared.claim(event) else { return }
 
-  private nonisolated func sendApprovalNotification(
-    tool: String, state: SessionMonitorState, sessionId: String, filePath: String
-  ) {
     let lastMessage = state.recentActivities.last { activity in
       if case .userMessage = activity.type { return true }
       return false
     }?.description
     approvalNotificationService.sendApprovalNotification(
-      sessionId: sessionId, toolName: tool, projectPath: filePath,
+      sessionId: sessionId, toolName: request.toolName, projectPath: projectPath,
       model: state.model, lastMessage: lastMessage)
-  }
-
-  /// Check if a status is awaitingApproval
-  private nonisolated func isAwaitingApproval(_ status: SessionStatus) -> Bool {
-    if case .awaitingApproval = status { return true }
-    return false
   }
 }
 
@@ -686,12 +676,6 @@ private struct FileWatcherInfo {
   // Health check tracking
   var lastFileEventTime: Date
   var lastKnownFileSize: UInt64
-}
-
-/// Reference-type scratch used inside the sidecar-subscription closure to
-/// dedupe approval notifications by `toolUseId`. Kept private to this file.
-private final class Notified: @unchecked Sendable {
-  var lastNotifiedToolUseId: String?
 }
 
 // MARK: - Protocol Conformance

@@ -252,6 +252,9 @@ public struct GitHubPullRequest: Identifiable, Equatable, Sendable, Decodable {
   public let url: String
   public let headRefName: String
   public let headRefOid: String?
+  public let isCrossRepository: Bool?
+  private let headRepository: HeadRepository?
+  private let headRepositoryOwner: HeadRepositoryOwner?
   public let baseRefName: String
   public let author: GitHubAuthor?
   public let createdAt: Date?
@@ -276,6 +279,9 @@ public struct GitHubPullRequest: Identifiable, Equatable, Sendable, Decodable {
     url: String,
     headRefName: String,
     headRefOid: String? = nil,
+    isCrossRepository: Bool? = nil,
+    headRepositoryName: String? = nil,
+    headRepositoryOwnerLogin: String? = nil,
     baseRefName: String,
     author: GitHubAuthor?,
     createdAt: Date?,
@@ -299,6 +305,9 @@ public struct GitHubPullRequest: Identifiable, Equatable, Sendable, Decodable {
     self.url = url
     self.headRefName = headRefName
     self.headRefOid = headRefOid
+    self.isCrossRepository = isCrossRepository
+    self.headRepository = headRepositoryName.map(HeadRepository.init(name:))
+    self.headRepositoryOwner = headRepositoryOwnerLogin.map(HeadRepositoryOwner.init(login:))
     self.baseRefName = baseRefName
     self.author = author
     self.createdAt = createdAt
@@ -317,6 +326,12 @@ public struct GitHubPullRequest: Identifiable, Equatable, Sendable, Decodable {
   }
 
   public var id: Int { number }
+
+  public func headRepositoryIdentity(host: String) -> GitHubRepositoryIdentity? {
+    guard let name = headRepository?.name, !name.isEmpty,
+      let owner = headRepositoryOwner?.login, !owner.isEmpty else { return nil }
+    return GitHubRepositoryIdentity(owner: owner, repository: name, host: host)
+  }
 
   public var stateKind: GitHubPullRequestState {
     GitHubPullRequestState(rawValue: state)
@@ -381,6 +396,7 @@ public struct GitHubPullRequest: Identifiable, Equatable, Sendable, Decodable {
   enum CodingKeys: String, CodingKey {
     case number, title, body, state, url
     case headRefName, headRefOid, baseRefName
+    case headRepository, headRepositoryOwner, isCrossRepository
     case author, createdAt, updatedAt
     case isDraft, mergeable, mergeStateStatus
     case additions, deletions, changedFiles
@@ -389,6 +405,14 @@ public struct GitHubPullRequest: Identifiable, Equatable, Sendable, Decodable {
     case labels
     case reviewRequests
     case comments
+  }
+
+  private struct HeadRepository: Equatable, Sendable, Decodable {
+    let name: String?
+  }
+
+  private struct HeadRepositoryOwner: Equatable, Sendable, Decodable {
+    let login: String?
   }
 }
 
