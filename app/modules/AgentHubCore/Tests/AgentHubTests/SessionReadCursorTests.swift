@@ -30,13 +30,39 @@ struct SessionReadCursorTests {
     let cursor = SessionReadCursor(
       provider: .claude, sessionID: "one", activity: Date(timeIntervalSince1970: 10))
     var visible: SessionReadCursor? = cursor
-    let task = Task { await SessionReadVisibility.acknowledge(cursor, model: model) { visible } }
+    let task = Task {
+      await SessionReadVisibility.acknowledge(cursor, model: model, current: { visible })
+    }
     await store.waitForLoad()
     visible = nil
     await store.releaseLoad()
     await task.value
     #expect(await store.writes == [])
     #expect(model.isUnread(provider: .claude, sessionID: "one", activity: cursor.activity))
+  }
+
+  @Test("Opening a session preserves its earlier read marker for the return summary")
+  func previousActivityBeforeAcknowledgement() async {
+    let prior = SessionReadCursor(
+      provider: .claude, sessionID: "one", activity: Date(timeIntervalSince1970: 10))
+    let current = SessionReadCursor(
+      provider: .claude, sessionID: "one", activity: Date(timeIntervalSince1970: 20))
+    let store = SuspendedCursorStore(initial: [prior])
+    let model = SessionReadCursorModel(store: store)
+    let sidebarLoad = Task { await model.load() }
+    await store.waitForLoad()
+    var capturedActivity: Date?
+    let opening = Task {
+      await SessionReadVisibility.acknowledge(
+        current, model: model,
+        beforeAcknowledging: { capturedActivity = $0 }, current: { current })
+    }
+    await store.releaseLoad()
+    await sidebarLoad.value
+    await opening.value
+    #expect(capturedActivity == prior.activity)
+    #expect(model.lastSeenActivity(for: prior.key) == current.activity)
+    #expect(await store.writes == [current])
   }
 
   @Test("A newer acknowledgement survives an in-flight older write")
@@ -183,15 +209,18 @@ private actor CursorFake: SessionReadCursorStoreProtocol {
 }
 
 private actor SuspendedCursorStore: SessionReadCursorStoreProtocol {
+  private let initial: [SessionReadCursor]
   private var continuation: CheckedContinuation<Void, Never>?
   private var started: CheckedContinuation<Void, Never>?
   private var hasStarted = false
   private(set) var writes: [SessionReadCursor] = []
+  init(initial: [SessionReadCursor] = []) { self.initial = initial }
+
   func loadReadCursors() async -> [SessionReadCursor] {
     hasStarted = true
     started?.resume()
     await withCheckedContinuation { continuation = $0 }
-    return []
+    return initial
   }
   func waitForLoad() async {
     if hasStarted { return }

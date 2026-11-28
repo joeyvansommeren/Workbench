@@ -30,6 +30,8 @@ struct SessionDetailView: View {
   @Environment(SessionDetailStateModel.self) private var stateModel
   @Environment(WorkbenchShellModel.self) private var shellModel
 
+  @State private var returnVisit: SessionReturnVisit?
+
   @AppStorage(AgentHubDefaults.selectedSidePanelProvider)
   private var selectedProviderRaw: String = "Claude"
 
@@ -68,6 +70,7 @@ struct SessionDetailView: View {
             title: viewModel(for: item.providerKind).displayName(for: item.session),
             repositories: ShellSessionItems.repositories(claude: claudeViewModel, codex: codexViewModel)
           ),
+          returnVisit: returnVisit,
           onFork: { sessionActions?.forkSession($0, targetProvider: $1) }
         )
         .id(item.id)
@@ -82,10 +85,22 @@ struct SessionDetailView: View {
     }
     .task { await workspaceViewModel.load() }
     .task(id: visibleReadCursor(navigationModel: navigationModel)) {
-      guard let cursor = visibleReadCursor(navigationModel: navigationModel), let agentHub else { return }
-      await SessionReadVisibility.acknowledge(cursor, model: agentHub.sessionReadCursors) {
-        visibleReadCursor(navigationModel: navigationModel)
+      guard let cursor = visibleReadCursor(navigationModel: navigationModel), let agentHub else {
+        returnVisit = nil
+        return
       }
+      await SessionReadVisibility.acknowledge(
+        cursor, model: agentHub.sessionReadCursors,
+        beforeAcknowledging: { previousActivity in
+          guard navigationModel.selectedWorkspaceID == nil else {
+            returnVisit = nil
+            return
+          }
+          if returnVisit?.key != cursor.key {
+            returnVisit = SessionReturnVisit(key: cursor.key, previousActivity: previousActivity)
+          }
+        },
+        current: { visibleReadCursor(navigationModel: navigationModel) })
     }
     .task(id: pendingCIFailureRequestID) { await consumeCIFailureActionRequest() }
     .onChange(of: agentHub?.globalSessionSelectionRouter.selectionRequest?.id) { _, _ in
@@ -326,6 +341,7 @@ private struct SessionDetailContent: View {
   let item: ProjectableSessionItem
   let viewModel: CLISessionsViewModel
   let presentation: SessionPresentation
+  let returnVisit: SessionReturnVisit?
   let onFork: (CLISession, SessionProviderKind) -> Void
 
   @Environment(\.agentHub) private var agentHub
@@ -427,6 +443,17 @@ private struct SessionDetailContent: View {
     )
   }
 
+  private var taskSummary: SessionTaskReturnPresentation? {
+    guard !item.isPending else { return nil }
+    let key = SessionReadCursorKey(provider: providerKind, sessionID: session.id)
+    return SessionTaskReturnPresentation(
+      origin: viewModel.sessionOrigins[session.id],
+      previousActivity: returnVisit?.previousActivity(for: key),
+      state: state,
+      result: hubProvider?.sessionResultLibrary.records[item.id],
+      key: key, projectPath: session.projectPath)
+  }
+
   private var publicationSuggestion: SessionPublicationSuggestion? {
     guard !item.isPending, hubProvider?.pullRequestPublication != nil,
       effectiveContentMode == .terminal else { return nil }
@@ -487,6 +514,7 @@ private struct SessionDetailContent: View {
         presentation: presentation,
         progress: progress,
         onProgressAction: performProgressAction,
+        taskSummary: taskSummary,
         publicationSuggestion: publicationSuggestion,
         onPublicationAction: performPublicationAction,
         contextFraction: state?.contextWindowUsagePercentage,
@@ -959,10 +987,13 @@ enum SessionReadVisibility {
   @MainActor
   static func acknowledge(
     _ cursor: SessionReadCursor, model: SessionReadCursorModel,
+    beforeAcknowledging: @MainActor (Date?) -> Void = { _ in },
     current: @MainActor () -> SessionReadCursor?,
     sleep: @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
   ) async {
     await model.load()
+    guard !Task.isCancelled, current() == cursor else { return }
+    beforeAcknowledging(model.lastSeenActivity(for: cursor.key))
     for attempt in 0..<5 {
       guard !Task.isCancelled, current() == cursor else { return }
       if await model.acknowledge(

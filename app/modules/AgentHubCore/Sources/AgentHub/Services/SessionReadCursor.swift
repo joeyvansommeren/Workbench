@@ -26,25 +26,36 @@ final class SessionReadCursorModel {
   private var cursors: [SessionReadCursorKey: Date] = [:]
   private var durable: [SessionReadCursorKey: Date] = [:]
   private var inFlight: Set<SessionReadCursorKey> = []
-  private var loading = false
+  private var loadTask: Task<Void, Never>?
 
   init(store: (any SessionReadCursorStoreProtocol)?) { self.store = store }
 
   func load() async {
-    guard state != .loaded, !loading else { return }
+    guard state != .loaded else { return }
     guard let store else {
       state = .failed
       return
     }
-    loading = true
-    defer { loading = false }
-    do {
-      for cursor in try await store.loadReadCursors() {
-        durable[cursor.key] = max(durable[cursor.key] ?? .distantPast, cursor.activity)
-        cursors[cursor.key] = max(cursors[cursor.key] ?? .distantPast, cursor.activity)
-      }
-      state = .loaded
-    } catch { state = .failed }
+    if let loadTask {
+      await loadTask.value
+      return
+    }
+    let task = Task {
+      defer { loadTask = nil }
+      do {
+        for cursor in try await store.loadReadCursors() {
+          durable[cursor.key] = max(durable[cursor.key] ?? .distantPast, cursor.activity)
+          cursors[cursor.key] = max(cursors[cursor.key] ?? .distantPast, cursor.activity)
+        }
+        state = .loaded
+      } catch { state = .failed }
+    }
+    loadTask = task
+    await task.value
+  }
+
+  func lastSeenActivity(for key: SessionReadCursorKey) -> Date? {
+    state == .loaded ? cursors[key] : nil
   }
 
   func isUnread(provider: SessionProviderKind, sessionID: String, activity: Date?) -> Bool {
