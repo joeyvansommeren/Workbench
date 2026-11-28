@@ -331,6 +331,7 @@ private struct SessionDetailContent: View {
   @Environment(\.agentHub) private var agentHub
   @Environment(\.colorScheme) private var colorScheme
   @Environment(WorkbenchShellModel.self) private var shellModel
+  @Environment(\.sessionsActionCoordinator) private var actionCoordinator
   @Environment(\.openURL) private var openURL
   @Environment(SessionDetailStateModel.self) private var stateModel
 
@@ -342,7 +343,6 @@ private struct SessionDetailContent: View {
   @State private var showingNameSheet = false
   @State private var showingFilePicker = false
   @State private var gitHubPopOut: SessionGitHubPopOut?
-  @State private var transcript: SessionTranscript?
   @State private var commitReview: CommitChangesReviewModel?
   @State private var pullRequestReview: CreatePullRequestAction?
   @State private var reviewCommitOnDismiss = false
@@ -591,14 +591,6 @@ private struct SessionDetailContent: View {
       }
       guard providerKind == .claude, AppleShellLaunchFlag.isEnabled else { return }
       claudeTheme = await ClaudeTUIThemeReader().currentTheme()
-    }
-    .sheet(item: $transcript) { transcript in
-      SessionTranscriptSheetView(
-        session: transcript.session,
-        fileName: transcript.fileName,
-        content: transcript.content,
-        onDismiss: { self.transcript = nil }
-      )
     }
     .sheet(isPresented: $showingNameSheet) {
       NameSessionSheet(
@@ -896,12 +888,7 @@ private struct SessionDetailContent: View {
   // MARK: - Actions
 
   private func openTranscript() {
-    guard let fileURL = viewModel.sessionFileURL(for: session),
-      let data = FileManager.default.contents(atPath: fileURL.path),
-      let content = String(data: data, encoding: .utf8),
-      !content.isEmpty
-    else { return }
-    transcript = SessionTranscript(session: session, fileName: fileURL.lastPathComponent, content: content)
+    actionCoordinator?.openSessionFile(for: session, viewModel: viewModel)
   }
 
   private func commitChanges() {
@@ -932,13 +919,6 @@ enum SessionDetailLayout {
   static let sidePanelMaxWidth: CGFloat = 520
 
   static var minimumWidth: CGFloat { contentMinWidth + sidePanelMinWidth }
-}
-
-private struct SessionTranscript: Identifiable {
-  let id = UUID()
-  let session: CLISession
-  let fileName: String
-  let content: String
 }
 
 private struct SessionGitHubPopOut: Identifiable {

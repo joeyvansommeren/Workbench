@@ -13,8 +13,7 @@ import SwiftUI
 
 // MARK: - SessionFileSheetItem (view-local)
 
-/// View-local file sheet item. The coordinator has its own
-/// `CoordinatorSessionFileSheetItem` for shared use.
+/// View-local file sheet item for the legacy session list.
 private struct SessionFileSheetItem: Identifiable {
   let id = UUID()
   let session: CLISession

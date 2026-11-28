@@ -59,14 +59,11 @@ struct ProjectDetailsSheetItem: Identifiable {
   let displayName: String
 }
 
-/// Context for presenting the session file sheet. Named with a `Coordinator`
-/// suffix to avoid shadowing the private `SessionFileSheetItem` structs that
-/// exist in `MonitoringPanelView` and `MultiProviderSessionsListView`.
-struct CoordinatorSessionFileSheetItem: Identifiable {
+/// The provider and file belong to the session that opened the sheet.
+struct SessionConversationRequest: Identifiable {
   let id = UUID()
-  let session: CLISession
-  let fileName: String
-  let content: String
+  let path: String
+  let target: ChatSessionTarget
 }
 
 // MARK: - SessionsActionCoordinator
@@ -81,11 +78,9 @@ struct CoordinatorSessionFileSheetItem: Identifiable {
 final class SessionsActionCoordinator {
   // MARK: - Presentation State
 
-  var sessionFileSheetItem: CoordinatorSessionFileSheetItem?
-  /// Set when View Transcript could not read the session file; shown as an alert.
+  var sessionFileSheetItem: SessionConversationRequest?
+  /// The transcript location is unknown. Known paths render a retryable error in the sheet.
   var sessionFileError: String?
-  /// The transcript read in flight. A new request or `clearTransientPresentation` cancels it.
-  @ObservationIgnored private(set) var sessionFileTask: Task<Void, Never>?
   var createWorktreeContext: WorktreeCreateContext?
   var startSessionSheetContext: StartSessionSheetContext?
   var gitHubSheetItem: GitHubSheetItem?
@@ -132,8 +127,6 @@ final class SessionsActionCoordinator {
     attentionResultRequestID = nil
     projectDetailsSheetItem = nil
     sessionFileSheetItem = nil
-    sessionFileTask?.cancel()
-    sessionFileTask = nil
     sessionFileError = nil
     removeConfirmation = nil
     worktreeModuleDeleteConfirmation = nil
@@ -484,40 +477,21 @@ final class SessionsActionCoordinator {
 
   static let sessionFileErrorMessage = "Couldn't read the transcript"
 
-  /// Reads the transcript off the main actor (files can be many MB), then shows
-  /// the sheet, or a short error when the file is missing, unreadable or empty.
+  /// The conversation reader follows this path while the sheet is open.
   func openSessionFile(
     for session: CLISession,
     viewModel: CLISessionsViewModel
   ) {
-    let fileURL = viewModel.sessionFileURL(for: session)
-    sessionFileTask?.cancel()
-    sessionFileTask = Task {
-      let content = await Self.readTranscript(at: fileURL)
-      guard !Task.isCancelled else { return }
-      sessionFileTask = nil
-      guard let fileURL, let content else {
-        sessionFileError = Self.sessionFileErrorMessage
-        return
-      }
-      sessionFileSheetItem = CoordinatorSessionFileSheetItem(
-        session: session,
-        fileName: fileURL.lastPathComponent,
-        content: content
-      )
+    guard let fileURL = viewModel.sessionFileURL(for: session) else {
+      sessionFileSheetItem = nil
+      sessionFileError = Self.sessionFileErrorMessage
+      return
     }
-  }
-
-  /// The file's UTF-8 text, or nil when it is missing, unreadable or empty.
-  nonisolated static func readTranscript(at url: URL?) async -> String? {
-    guard let url else { return nil }
-    return await Task.detached(priority: .userInitiated) {
-      guard let data = try? Data(contentsOf: url),
-        let content = String(data: data, encoding: .utf8),
-        !content.isEmpty
-      else { return nil }
-      return content
-    }.value
+    sessionFileError = nil
+    sessionFileSheetItem = SessionConversationRequest(
+      path: fileURL.path,
+      target: ChatSessionTarget(name: viewModel.displayName(for: session), providerKind: viewModel.providerKind)
+    )
   }
 
   // MARK: - Workspace Close

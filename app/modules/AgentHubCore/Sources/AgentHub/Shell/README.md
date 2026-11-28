@@ -440,13 +440,11 @@ Plan: `Workbench-ui-explorations/apple/MOTION-PLAN.md`.
   `CollapsibleSessionRow`) and feeds `GitHubCIFailureNotifier`, so
   a failure notifies once per (repo, PR, head commit), whichever surface sees
   it first.
-- **View Transcript** in the session row's context menu calls
-  `SessionsActionCoordinator.openSessionFile`, which reads the file off the
-  main actor and shows "Couldn't read the transcript" when it is missing,
-  unreadable or empty; `SessionsPresentationModifier`
-  presents `coordinator.sessionFileSheetItem` with the legacy
-  `SessionTranscriptSheetView` (the legacy views never set it). The header
-  "…" menu already had it. Breadcrumb `tree: transcript <id>`.
+- **View Transcript** from the sidebar, header menu and session status opens
+  one read-only conversation sheet. It follows the session's transcript using
+  the chat reader, rendering recent messages as selectable native text. The
+  sheet covers both providers, shows a retry when a known file cannot be
+  opened, and closes with Escape. Breadcrumb `tree: transcript <id>`.
 - **First-run sidebar.** `CLISessionsViewModel.hasLoadedRepositories` turns on
   once the launch restore has put the saved repositories in place (or found
   none); it stays off when the saved state can't be read. The sidebar shows

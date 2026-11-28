@@ -151,6 +151,38 @@ struct ChatTranscriptLoaderTests {
     #expect(loader.items == [item("hi")])
   }
 
+  @Test("The session transcript sheet renders selectable native conversation text")
+  func sheetUsesNativeText() async throws {
+    let path = "/conversation-sheet"
+    let message = "The checks passed."
+    let reader = GatedReader()
+    await reader.set(.loaded([item(message)]), for: path)
+    let host = NSHostingView(rootView: SessionConversationSheet(
+      request: SessionConversationRequest(
+        path: path, target: ChatSessionTarget(name: "Review session", providerKind: .codex)),
+      reader: reader,
+      onDismiss: {}
+    ))
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 700, height: 500),
+      styleMask: [.titled], backing: .buffered, defer: false
+    )
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    window.presentForTesting()
+    defer { window.close() }
+
+    func messageView(in parent: NSView) -> NSTextView? {
+      if let text = parent as? NSTextView, text.string == message { return text }
+      return parent.subviews.lazy.compactMap { messageView(in: $0) }.first
+    }
+
+    await settle { messageView(in: host) != nil }
+    let text = try #require(messageView(in: host))
+    #expect(text.isSelectable)
+    #expect(!text.isEditable)
+  }
+
   @Test("No path means no transcript; a reload keeps shown items until new ones arrive")
   func noPathAndReloadInPlace() async {
     let reader = GatedReader()
