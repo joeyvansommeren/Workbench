@@ -37,9 +37,8 @@ public enum GitHubCIFailureNotification {
 
 // MARK: - GitHubCIFailureSessionContext
 
-/// The session a CI snapshot was observed for — supplied by the UI surface
-/// that owns the observation subscription, since snapshots themselves only
-/// know the repository/branch target.
+/// The session a CI snapshot was observed for, supplied by the UI surface
+/// that owns the observation subscription so the notification can open it.
 public struct GitHubCIFailureSessionContext: Equatable, Sendable {
   public let sessionId: String
   public let providerKind: SessionProviderKind
@@ -120,21 +119,27 @@ public final class GitHubCIFailureNotifier: GitHubCIFailureNotifierProtocol {
     // Only act on complete, fresh refreshes — refreshing/error states rebroadcast
     // carried-over data and must not trigger (or re-trigger) notifications.
     guard snapshot.state == .ready, !snapshot.isStale else { return }
-    guard let pullRequest = snapshot.pullRequest, pullRequest.stateKind == .open else { return }
     guard snapshot.ciSummary.failed > 0 else { return }
     let failedChecks = snapshot.checks.filter { $0.ciStatus == .failure }
     guard !failedChecks.isEmpty else { return }
+    guard let pullRequest = snapshot.pullRequest, pullRequest.stateKind == .open,
+      let branch = context.branchName, !branch.isEmpty, branch.utf8.elementsEqual(pullRequest.headRefName.utf8),
+      case .session(let projectPath, let observedBranch?, _) = snapshot.target,
+      projectPath.utf8.elementsEqual(context.projectPath.utf8), branch.utf8.elementsEqual(observedBranch.utf8),
+      let repository = Self.pullRequestReference(for: pullRequest),
+      let checkout = snapshot.checkoutRepository, Self.matchesHead(checkout, pullRequest: pullRequest, repository: repository)
+    else { return }
 
-    let repository = Self.notificationRepository(for: pullRequest, checkout: context.projectPath)
+    let repositoryKey = "\(repository.host)/\(repository.owner.lowercased())/\(repository.repository.lowercased())"
     guard notificationPolicy.claim(.failedCI(
-      repository: repository, number: pullRequest.number, headCommit: pullRequest.headRefOid
+      repository: repositoryKey, number: pullRequest.number, headCommit: pullRequest.headRefOid
     )) else { return }
 
     let payload = GitHubCIFailureNotificationPayload(
       sessionId: context.sessionId,
       providerKindRawValue: context.providerKind.rawValue,
       projectPath: context.projectPath,
-      branchName: context.branchName ?? pullRequest.headRefName,
+      branchName: branch,
       prNumber: pullRequest.number,
       prTitle: pullRequest.title,
       failedChecks: failedChecks.prefix(Self.maximumPayloadChecks).map {
@@ -165,13 +170,24 @@ public final class GitHubCIFailureNotifier: GitHubCIFailureNotifierProtocol {
     }
   }
 
-  private static func notificationRepository(for pullRequest: GitHubPullRequest, checkout: String) -> String {
+  private static func pullRequestReference(for pullRequest: GitHubPullRequest) -> GitHubPullRequestURLReference? {
     guard let host = URLComponents(string: pullRequest.url)?.host?.lowercased(),
       let reference = GitHubPullRequestURLReference(
         urlString: pullRequest.url, expectedHost: host == "www.github.com" ? "github.com" : host),
       reference.number == pullRequest.number
-    else { return "checkout:\(URL(fileURLWithPath: checkout).standardizedFileURL.path)" }
-    return "\(reference.host)/\(reference.owner.lowercased())/\(reference.repository.lowercased())"
+    else { return nil }
+    return reference
+  }
+
+  private static func matchesHead(
+    _ checkout: GitHubRepositoryIdentity, pullRequest: GitHubPullRequest, repository: GitHubPullRequestURLReference
+  ) -> Bool {
+    if let head = pullRequest.headRepositoryIdentity(host: repository.host) {
+      return checkout.host == head.host
+        && checkout.owner.caseInsensitiveCompare(head.owner) == .orderedSame
+        && checkout.repository.caseInsensitiveCompare(head.repository) == .orderedSame
+    }
+    return pullRequest.isCrossRepository != true && repository.belongs(to: checkout)
   }
 
   nonisolated static func body(failedCheckNames: [String]) -> String {

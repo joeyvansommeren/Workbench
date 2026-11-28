@@ -153,6 +153,8 @@ public struct GitHubCISummary: Equatable, Sendable {
 public struct GitHubPRObservationSnapshot: Equatable, Sendable {
   public let target: GitHubPRObservationTarget
   public let pullRequest: GitHubPullRequest?
+  /// Repository resolved from the observing session's checkout, independent of its PR links.
+  public let checkoutRepository: GitHubRepositoryIdentity?
   public let checks: [GitHubCheckRun]
   public let ciSummary: GitHubCISummary
   public let blockers: Set<GitHubPRBlocker>
@@ -165,11 +167,13 @@ public struct GitHubPRObservationSnapshot: Equatable, Sendable {
     pullRequest: GitHubPullRequest?,
     checks: [GitHubCheckRun],
     state: GitHubPRObservationState,
-    lastRefreshedAt: Date?
+    lastRefreshedAt: Date?,
+    checkoutRepository: GitHubRepositoryIdentity? = nil
   ) {
     let ciSummary = GitHubCISummary(checks: checks)
     self.target = target
     self.pullRequest = pullRequest
+    self.checkoutRepository = checkoutRepository
     self.checks = checks
     self.ciSummary = ciSummary
     self.blockers = GitHubPRBlocker.blockers(for: pullRequest, ciSummary: ciSummary)
@@ -681,6 +685,7 @@ public actor GitHubPRObservationService: GitHubPRObservationServiceProtocol {
   ) async -> RefreshResult {
     do {
       let pullRequest: GitHubPullRequest?
+      var checkoutRepository: GitHubRepositoryIdentity? = nil
       switch target {
       case .session(let projectPath, let branchName, let linkedPullRequests):
         let identity = await repositoryIdentityResolver.resolveIdentity(at: projectPath)
@@ -698,6 +703,12 @@ public actor GitHubPRObservationService: GitHubPRObservationServiceProtocol {
             branchName: branchName,
             at: projectPath
           )
+        }
+        checkoutRepository = identity
+        if let pullRequest, let host = URLComponents(string: pullRequest.url)?.host?.lowercased(),
+          host != "github.com", host != "www.github.com", host != identity?.host
+        {
+          checkoutRepository = await repositoryIdentityResolver.resolveIdentity(at: projectPath, expectedHost: host)
         }
 
       case .pullRequest(let projectPath, let number):
@@ -720,7 +731,8 @@ public actor GitHubPRObservationService: GitHubPRObservationServiceProtocol {
           pullRequest: pullRequest,
           checks: checks,
           state: .ready,
-          lastRefreshedAt: .now
+          lastRefreshedAt: .now,
+          checkoutRepository: checkoutRepository
         ))
       }
 
@@ -734,7 +746,8 @@ public actor GitHubPRObservationService: GitHubPRObservationServiceProtocol {
           pullRequest: pullRequest,
           checks: checks,
           state: .ready,
-          lastRefreshedAt: .now
+          lastRefreshedAt: .now,
+          checkoutRepository: checkoutRepository
         ))
       } catch {
         let isSameHead = previousSnapshot.pullRequest?.headRefOid == pullRequest.headRefOid

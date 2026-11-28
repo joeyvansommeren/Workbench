@@ -147,6 +147,9 @@ public actor GitHubCLIService {
 
   // MARK: - Pull Requests
 
+  private static let pullRequestDetailFields =
+    "number,title,body,state,url,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,author,createdAt,updatedAt,isDraft,mergeable,mergeStateStatus,additions,deletions,changedFiles,reviewDecision,statusCheckRollup,labels,reviewRequests"
+
   /// Lists pull requests for the repository
   public func listPullRequests(
     at repoPath: String,
@@ -204,11 +207,8 @@ public actor GitHubCLIService {
     number: Int,
     at repoPath: String
   ) async throws -> GitHubPullRequest {
-    let fields =
-      "number,title,body,state,url,headRefName,headRefOid,baseRefName,author,createdAt,updatedAt,isDraft,mergeable,mergeStateStatus,additions,deletions,changedFiles,reviewDecision,statusCheckRollup,labels,reviewRequests"
-
     let json = try await runGH(
-      ["pr", "view", "\(number)", "--json", fields],
+      ["pr", "view", "\(number)", "--json", Self.pullRequestDetailFields],
       at: repoPath
     )
 
@@ -220,13 +220,11 @@ public actor GitHubCLIService {
     branchName: String?,
     at repoPath: String
   ) async throws -> GitHubPullRequest? {
-    let fields =
-      "number,title,body,state,url,headRefName,headRefOid,baseRefName,author,createdAt,updatedAt,isDraft,mergeable,mergeStateStatus,additions,deletions,changedFiles,reviewDecision,statusCheckRollup,labels,reviewRequests"
     var arguments = ["pr", "view"]
     if let branchName, !branchName.isEmpty {
       arguments.append(branchName)
     }
-    arguments.append(contentsOf: ["--json", fields])
+    arguments.append(contentsOf: ["--json", Self.pullRequestDetailFields])
 
     do {
       let json = try await runGH(

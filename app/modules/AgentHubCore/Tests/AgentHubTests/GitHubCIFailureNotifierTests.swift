@@ -19,7 +19,8 @@ private func makeCIFailurePR(
   title: String = "Fix everything",
   state: String = "OPEN",
   headRefOid: String? = "abc123",
-  url: String? = nil
+  url: String? = nil,
+  forkOwner: String? = nil
 ) -> GitHubPullRequest {
   GitHubPullRequest(
     number: number,
@@ -29,6 +30,9 @@ private func makeCIFailurePR(
     url: url ?? "https://github.com/test/repo/pull/\(number)",
     headRefName: "feature-branch",
     headRefOid: headRefOid,
+    isCrossRepository: forkOwner != nil,
+    headRepositoryName: forkOwner.map { _ in "repo" },
+    headRepositoryOwnerLogin: forkOwner,
     baseRefName: "main",
     author: nil,
     createdAt: .now,
@@ -58,25 +62,29 @@ private func makeCIFailureSnapshot(
     )
   ],
   state: GitHubPRObservationState = .ready,
-  projectPath: String = "/tmp/repo"
+  projectPath: String = "/tmp/repo",
+  branchName: String = "feature-branch",
+  checkout: GitHubRepositoryIdentity = .init(owner: "test", repository: "repo"),
+  linkedPullRequests: [GitHubPullRequestURLReference] = []
 ) -> GitHubPRObservationSnapshot {
   GitHubPRObservationSnapshot(
-    target: .currentBranch(projectPath: projectPath, branchName: "feature-branch"),
+    target: .session(projectPath: projectPath, branchName: branchName, linkedPullRequests: linkedPullRequests),
     pullRequest: pullRequest,
     checks: checks,
     state: state,
-    lastRefreshedAt: .now
+    lastRefreshedAt: .now,
+    checkoutRepository: checkout
   )
 }
 
 private func makeCIFailureContext(
-  sessionId: String = "session-1", projectPath: String = "/tmp/repo"
+  sessionId: String = "session-1", projectPath: String = "/tmp/repo", branchName: String = "feature-branch"
 ) -> GitHubCIFailureSessionContext {
   GitHubCIFailureSessionContext(
     sessionId: sessionId,
     providerKind: .claude,
     projectPath: projectPath,
-    branchName: "feature-branch"
+    branchName: branchName
   )
 }
 
@@ -150,6 +158,47 @@ struct GitHubCIFailureNotifierTests {
     #expect(await recorder.requests.count == 1)
   }
 
+  @Test("a different branch observing a linked PR cannot take the Fix CI notification")
+  @MainActor
+  func routesLinkedPRToHeadBranch() async throws {
+    let recorder = NotificationRequestRecorder()
+    let notifier = makeNotifier(recorder: recorder)
+    let pr = makeCIFailurePR()
+    let link = try #require(GitHubPullRequestURLReference(urlString: pr.url))
+    let linkedSnapshot = makeCIFailureSnapshot(
+      pullRequest: pr, branchName: "unrelated", linkedPullRequests: [link])
+    #expect(linkedSnapshot.blockers.contains(.ciFailure))
+    notifier.evaluate(
+      snapshot: linkedSnapshot, context: makeCIFailureContext(sessionId: "unrelated", branchName: "unrelated"))
+    notifier.evaluate(snapshot: makeCIFailureSnapshot(pullRequest: pr), context: makeCIFailureContext())
+    try await recorder.delivered.wait()
+
+    let request = await recorder.requests.first
+    let payload = request.flatMap { GitHubCIFailureNotificationPayload(userInfo: $0.content.userInfo) }
+    #expect(payload?.sessionId == "session-1")
+    #expect(payload?.branchName == "feature-branch")
+  }
+
+  @Test("a same-named upstream branch cannot take a fork head's Fix CI notification")
+  @MainActor
+  func routesForkPRToHeadRepository() async throws {
+    let recorder = NotificationRequestRecorder()
+    let notifier = makeNotifier(recorder: recorder)
+    let pr = makeCIFailurePR(forkOwner: "contributor")
+    notifier.evaluate(snapshot: makeCIFailureSnapshot(pullRequest: pr), context: makeCIFailureContext())
+    notifier.evaluate(
+      snapshot: makeCIFailureSnapshot(
+        pullRequest: pr, projectPath: "/tmp/fork", checkout: .init(owner: "Contributor", repository: "repo")),
+      context: makeCIFailureContext(sessionId: "fork", projectPath: "/tmp/fork")
+    )
+    try await recorder.delivered.wait()
+
+    let request = await recorder.requests.first
+    let payload = request.flatMap { GitHubCIFailureNotificationPayload(userInfo: $0.content.userInfo) }
+    #expect(payload?.sessionId == "fork")
+    #expect(payload?.projectPath == "/tmp/fork")
+  }
+
   @Test("the same PR number and commit in different repositories remain distinct blockers")
   @MainActor
   func distinguishesRepositories() async throws {
@@ -158,8 +207,10 @@ struct GitHubCIFailureNotifierTests {
 
     notifier.evaluate(snapshot: makeCIFailureSnapshot(), context: makeCIFailureContext())
     notifier.evaluate(
-      snapshot: makeCIFailureSnapshot(pullRequest: makeCIFailurePR(url: "https://github.com/test/fork/pull/10")),
-      context: makeCIFailureContext()
+      snapshot: makeCIFailureSnapshot(
+        pullRequest: makeCIFailurePR(url: "https://github.com/test/fork/pull/10"),
+        projectPath: "/tmp/fork", checkout: .init(owner: "test", repository: "fork")),
+      context: makeCIFailureContext(projectPath: "/tmp/fork")
     )
     try await recorder.delivered.wait(for: 2)
 

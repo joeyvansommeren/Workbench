@@ -147,6 +147,11 @@ struct GitHubPRObservationServiceTests {
     #expect(service.getPullRequestCallCount == 1)
     #expect(service.getPullRequestNumber == 41)
     #expect(service.getCurrentBranchPRCallCount == 0)
+    let linkedSubscription = await observer.subscribe(to: linkedTarget, refreshOnSubscribe: false)
+    var linkedSnapshots = linkedSubscription.updates.makeAsyncIterator()
+    let linkedSnapshot = await linkedSnapshots.next()
+    #expect(linkedSnapshot?.checkoutRepository == identity)
+    await observer.unsubscribe(subscriptionID: linkedSubscription.id)
 
     let branchTarget = GitHubPRObservationTarget.session(
       projectPath: "/tmp/other-copy",
