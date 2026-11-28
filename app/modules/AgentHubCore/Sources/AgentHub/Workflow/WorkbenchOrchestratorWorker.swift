@@ -68,24 +68,39 @@ public actor WorkbenchOrchestratorWorker: OrchestratorWorkerLaunching {
     let pendingID = launch.attempt.pendingLaunchID
     guard launching.insert(pendingID).inserted else { return .uncertain }
     defer { launching.remove(pendingID) }
+    guard !Task.isCancelled else { return .notLaunched }
     guard let provider = driver(for: launch.attempt.provider) else {
       return .requiresAttention(.providerUnavailable)
     }
-    guard let authorization = try await authorizer.authorizeWorker(launch),
-      Self.originMatches(authorization.origin, snapshot: launch.snapshot)
-    else { return .requiresAttention(.worktreeApprovalRequired) }
     let plan = launch.plan
     guard Self.validCommit(plan.baseCommitID),
       launch.attempt.baseCommitID?.utf8.elementsEqual(plan.baseCommitID.utf8) == true
     else { return .requiresAttention(.worktreeApprovalRequired) }
 
-    let path = try await resolvedLaunchPath(
-      plan, reuse: authorization.reuseOwnedWorktree, isRetry: launch.attempt.predecessorID != nil)
-    guard try currentCheckoutContainsBase(plan) else {
+    let authorization: OrchestratorWorkerAuthorization
+    let path: String
+    do {
+      let grant = try await authorizer.authorizeWorker(launch)
+      try Task.checkCancellation()
+      guard let granted = grant,
+        Self.originMatches(granted.origin, snapshot: launch.snapshot)
+      else { return .requiresAttention(.worktreeApprovalRequired) }
+      authorization = granted
+      path = try await resolvedLaunchPath(
+        plan, reuse: authorization.reuseOwnedWorktree,
+        isRetryOrRedispatch: launch.attempt.predecessorID != nil || launch.isRedispatchAfterWithdrawal)
+      try Task.checkCancellation()
+      guard try currentCheckoutContainsBase(plan) else {
+        return .requiresAttention(.worktreeApprovalRequired)
+      }
+      try Task.checkCancellation()
+    } catch {
+      if Task.isCancelled || error is CancellationError { return .notLaunched }
+      // The provider has not been called. Correct the checkout or approval
+      // instead of asking recovery to find a process that could not start.
       return .requiresAttention(.worktreeApprovalRequired)
     }
     let branch = WorktreeBranch(name: plan.branchName, path: plan.worktreePath, isWorktree: true)
-    try Task.checkCancellation()
     return try await provider.start(attempt: launch.attempt, worktree: branch,
       launchPath: path, authorization: authorization)
   }
@@ -120,7 +135,7 @@ public actor WorkbenchOrchestratorWorker: OrchestratorWorkerLaunching {
     return matches.count == 1 ? matches.first : nil
   }
 
-  private func resolvedLaunchPath(_ plan: OrchestratorWorktreePlan, reuse: Bool, isRetry: Bool)
+  private func resolvedLaunchPath(_ plan: OrchestratorWorktreePlan, reuse: Bool, isRetryOrRedispatch: Bool)
     async throws -> String
   {
     let approvedRoot = plan.repository.repositoryPath
@@ -138,7 +153,7 @@ public actor WorkbenchOrchestratorWorker: OrchestratorWorkerLaunching {
       launchPath: expectedLaunch, worktreeRoot: plan.worktreePath, repoRoot: approvedRoot)
     let result: String
     if reuse {
-      guard isRetry else { throw OrchestratorWorktreeLaunchError.mappingChanged }
+      guard isRetryOrRedispatch else { throw OrchestratorWorktreeLaunchError.mappingChanged }
       let registered = try await worktrees.listWorktrees(at: approvedRoot)
       guard registered.contains(where: {
         $0.isWorktree && $0.path.utf8.elementsEqual(plan.worktreePath.utf8)

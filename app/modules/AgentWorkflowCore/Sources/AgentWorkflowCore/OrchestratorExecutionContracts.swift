@@ -100,13 +100,16 @@ public struct OrchestratorWorkerLaunch: Equatable, Sendable {
   public let attempt: OrchestratorDispatchAttempt
   public let plan: OrchestratorWorktreePlan
   public let snapshot: OrchestratorSourceRevision
+  /// A withdrawn reservation may have prepared its assigned checkout before it was withdrawn.
+  public let isRedispatchAfterWithdrawal: Bool
 
   public init(attempt: OrchestratorDispatchAttempt, plan: OrchestratorWorktreePlan,
-    snapshot: OrchestratorSourceRevision)
+    snapshot: OrchestratorSourceRevision, isRedispatchAfterWithdrawal: Bool = false)
   {
     self.attempt = attempt
     self.plan = plan
     self.snapshot = snapshot
+    self.isRedispatchAfterWithdrawal = isRedispatchAfterWithdrawal
   }
 }
 
@@ -126,6 +129,8 @@ public enum OrchestratorWorkerObservation: Equatable, Sendable {
   /// The adapter positively established that the attempt cannot start or be live.
   /// An empty list of processes, a timeout or a stale PID alone is insufficient.
   case stopped
+  /// The adapter positively established that the provider was never called for this attempt.
+  case notLaunched
   /// Launch was denied before any provider process could start.
   case requiresAttention(OrchestratorRunAttention)
   case uncertain

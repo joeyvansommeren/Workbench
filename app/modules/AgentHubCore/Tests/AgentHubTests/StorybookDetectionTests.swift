@@ -46,12 +46,12 @@ struct StorybookIntegrationTests {
 
   @MainActor
   @Test("StorybookService state maps DevServerState correctly")
-  func storybookServiceStateMapsCorrectly() {
+  func storybookServiceStateMapsCorrectly() async {
     let sessionId = "state-test-\(UUID().uuidString)"
     let storybookKey = "\(sessionId):storybook"
 
     let url = URL(string: "http://localhost:6006")!
-    DevServerManager.shared.connectToExistingServer(for: storybookKey, url: url)
+    await DevServerManager.shared.connectToExistingServer(for: storybookKey, url: url)
     defer { DevServerManager.shared.stopServer(for: storybookKey) }
 
     let service: any StorybookService = DevServerManager.shared

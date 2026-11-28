@@ -17,6 +17,18 @@ struct WorkbenchOrchestratorWorkerTests {
     #expect(await driver.starts.isEmpty)
   }
 
+  @Test("Cancellation during preflight cannot start a provider or request approval",
+    arguments: [false, true])
+  func cancelledAuthorization(throwsAfterCancellation: Bool) async throws {
+    let driver = FixtureProviderDriver(provider: .codex)
+    let worker = WorkbenchOrchestratorWorker(worktrees: WorktreeManagementService(),
+      authorizer: CancellingAuthorizer(throwsAfterCancellation: throwsAfterCancellation), providers: [driver])
+    let launch = try makeLaunch(repositoryPath: "/not-a-real-repo", worktreePath: "/not-a-real-checkout")
+    let observation = try await Task { try await worker.launch(launch) }.value
+    #expect(observation == .notLaunched)
+    #expect(await driver.starts.isEmpty)
+  }
+
   @Test("An unavailable or ambiguous provider never falls back to an installed provider")
   func noFallback() async throws {
     let driver = FixtureProviderDriver(provider: .claude)
@@ -27,8 +39,9 @@ struct WorkbenchOrchestratorWorkerTests {
     #expect(await driver.starts.isEmpty)
   }
 
-  @Test("Approved checkout uses the sibling worktree service and keeps the module launch path")
-  func approvedSparseCheckout() async throws {
+  @Test("Approved checkout uses the sibling worktree service and keeps the module launch path",
+    arguments: [false, true])
+  func approvedSparseCheckout(providerThrows: Bool) async throws {
     let fixtureRoot = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
       .appending(path: "orchestrator-checkout-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: fixtureRoot) }
@@ -48,10 +61,16 @@ struct WorkbenchOrchestratorWorkerTests {
       launchPath: worktree.appending(path: "modules/demo").path, baseCommit: commit)
     let origin = SessionLaunchOrigin(source: .linear, accountID: "fixture-account",
       sourceID: "fixture-issue", key: "TEST-1", title: "Fixture")
-    let driver = FixtureProviderDriver(provider: .codex)
+    let driver = FixtureProviderDriver(provider: .codex, throwsOnStart: providerThrows)
     let adapter = WorkbenchOrchestratorWorker(worktrees: WorktreeManagementService(),
       authorizer: FixtureAuthorizer(authorization: .init(origin: origin)), providers: [driver])
-    _ = try await adapter.launch(launch)
+    if providerThrows {
+      await #expect(throws: FixtureProviderError.startFailed) {
+        try await adapter.launch(launch)
+      }
+    } else {
+      #expect(try await adapter.launch(launch) == .uncertain)
+    }
     let start = try #require(await driver.starts.first)
     #expect(start.pendingID == launch.attempt.pendingLaunchID)
     #expect(start.worktreePath == worktree.path)
@@ -60,8 +79,11 @@ struct WorkbenchOrchestratorWorkerTests {
     #expect(try git(["rev-parse", "HEAD"], in: worktree) == commit)
   }
 
-  @Test("Retry verifies the approved base in the actual checkout", arguments: [true, false])
-  func retryRequiresIntegratedBase(worktreeIncludesNewBase: Bool) async throws {
+  @Test("Retry and redispatch need a reuse grant and the approved base in the actual checkout",
+    arguments: [(true, true), (true, false), (false, true), (false, false)], [true, false])
+  func reuseRequiresIntegratedBase(
+    checkout: (includesNewBase: Bool, reuseAuthorized: Bool), isRedispatchAfterWithdrawal: Bool
+  ) async throws {
     let fixtureRoot = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
       .appending(path: "orchestrator-retry-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: fixtureRoot) }
@@ -74,27 +96,29 @@ struct WorkbenchOrchestratorWorkerTests {
     _ = try git(["worktree", "add", "-b", "worker/fixture", worktree.path], in: repository)
     let approvedBase = try commitFixture("accepted-prerequisite", in: repository)
 
-    if worktreeIncludesNewBase {
+    if checkout.includesNewBase {
       _ = try git(["merge", "--ff-only", approvedBase], in: worktree)
     }
-    _ = try commitFixture("independent-work", in: worktree)
+    let worktreeHead = try commitFixture("independent-work", in: worktree)
 
     let launch = try makeLaunch(repositoryPath: repositoryPath, worktreePath: worktree.path,
-      baseCommit: approvedBase, predecessorID: UUID())
+      baseCommit: approvedBase, predecessorID: isRedispatchAfterWithdrawal ? nil : UUID(),
+      isRedispatchAfterWithdrawal: isRedispatchAfterWithdrawal)
     let origin = SessionLaunchOrigin(source: .linear, accountID: "fixture-account",
       sourceID: "fixture-issue", key: "TEST-1", title: "Fixture")
     let driver = FixtureProviderDriver(provider: .codex)
     let adapter = WorkbenchOrchestratorWorker(worktrees: WorktreeManagementService(),
-      authorizer: FixtureAuthorizer(authorization: .init(origin: origin, reuseOwnedWorktree: true)),
+      authorizer: FixtureAuthorizer(authorization: .init(origin: origin, reuseOwnedWorktree: checkout.reuseAuthorized)),
       providers: [driver])
     let result = try await adapter.launch(launch)
-    if worktreeIncludesNewBase {
+    if checkout.includesNewBase && checkout.reuseAuthorized {
       #expect(result == .uncertain)
       #expect(await driver.starts.map(\.pendingID) == [launch.attempt.pendingLaunchID])
     } else {
       #expect(result == .requiresAttention(.worktreeApprovalRequired))
       #expect(await driver.starts.isEmpty)
     }
+    #expect(try git(["rev-parse", "HEAD"], in: worktree) == worktreeHead)
   }
 
   private func siblingCheckout(of repositoryPath: String) -> URL {
@@ -111,7 +135,8 @@ struct WorkbenchOrchestratorWorkerTests {
   }
 
   private func makeLaunch(repositoryPath: String, worktreePath: String, launchPath: String? = nil,
-    baseCommit: String = String(repeating: "a", count: 40), predecessorID: UUID? = nil
+    baseCommit: String = String(repeating: "a", count: 40), predecessorID: UUID? = nil,
+    isRedispatchAfterWithdrawal: Bool = false
   ) throws -> OrchestratorWorkerLaunch
   {
     let source = try OrchestratorSourceIdentity(trackerID: "linear",
@@ -126,7 +151,7 @@ struct WorkbenchOrchestratorWorkerTests {
     return .init(attempt: attempt,
       plan: .init(repository: repository, worktreePath: worktreePath,
         launchPath: launchPath, branchName: "worker/fixture", baseCommitID: baseCommit),
-      snapshot: snapshot)
+      snapshot: snapshot, isRedispatchAfterWithdrawal: isRedispatchAfterWithdrawal)
   }
 
   private func git(_ arguments: [String], in directory: URL) throws -> String {
@@ -150,6 +175,20 @@ private struct FixtureAuthorizer: OrchestratorWorkerAuthorizing {
     -> OrchestratorWorkerAuthorization? { authorization }
 }
 
+private struct CancellingAuthorizer: OrchestratorWorkerAuthorizing {
+  let throwsAfterCancellation: Bool
+
+  func authorizeWorker(_ launch: OrchestratorWorkerLaunch) throws -> OrchestratorWorkerAuthorization? {
+    withUnsafeCurrentTask { $0?.cancel() }
+    if throwsAfterCancellation { throw CocoaError(.fileReadUnknown) }
+    return nil
+  }
+}
+
+private enum FixtureProviderError: Error, Equatable {
+  case startFailed
+}
+
 private actor FixtureProviderDriver: OrchestratorProviderWorkerDriving {
   struct Start: Sendable {
     let pendingID: UUID
@@ -158,14 +197,19 @@ private actor FixtureProviderDriver: OrchestratorProviderWorkerDriving {
   }
 
   nonisolated let provider: AgentProviderID
+  private let throwsOnStart: Bool
   private(set) var starts: [Start] = []
 
-  init(provider: AgentProviderID) { self.provider = provider }
+  init(provider: AgentProviderID, throwsOnStart: Bool = false) {
+    self.provider = provider
+    self.throwsOnStart = throwsOnStart
+  }
 
   func start(attempt: OrchestratorDispatchAttempt, worktree: WorktreeBranch, launchPath: String,
-    authorization: OrchestratorWorkerAuthorization) -> OrchestratorWorkerObservation
+    authorization: OrchestratorWorkerAuthorization) throws -> OrchestratorWorkerObservation
   {
     starts.append(Start(pendingID: attempt.pendingLaunchID, worktreePath: worktree.path, launchPath: launchPath))
+    if throwsOnStart { throw FixtureProviderError.startFailed }
     return .uncertain
   }
 

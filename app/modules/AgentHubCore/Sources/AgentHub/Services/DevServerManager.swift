@@ -23,7 +23,16 @@ public final class DevServerManager {
   // MARK: - Singleton
 
   public static let shared = DevServerManager()
-  init() {}
+  private let portIsAvailable: (Int) -> Bool
+  private let listenerInspector: any PreviewListenerInspecting
+
+  init(
+    portIsAvailable: @escaping (Int) -> Bool = DevServerManager.isPortAvailable,
+    listenerInspector: any PreviewListenerInspecting = DarwinPreviewListenerInspector()
+  ) {
+    self.portIsAvailable = portIsAvailable
+    self.listenerInspector = listenerInspector
+  }
 
   // MARK: - Observable State
 
@@ -40,7 +49,9 @@ public final class DevServerManager {
   private var serverWorktreePaths: [String: String] = [:]
   private var retiringProcesses: [Int: Process] = [:]
   private var launchAttempts: [String: UUID] = [:]
+  private var attachmentAttempts: [String: UUID] = [:]
   private var externalServers: Set<String> = []
+  private var externalListeners: [String: PreviewListenerIdentity] = [:]
   private var resultRecipes: [String: ResultServerRecipeIdentity] = [:]
 
   // MARK: - Public API
@@ -52,7 +63,7 @@ public final class DevServerManager {
 
   /// Connects the preview to an existing dev server (e.g. one started by the agent).
   /// Does not spawn a process — just points the preview at the given URL.
-  public func connectToExistingServer(for key: String, url: URL, projectPath: String? = nil) {
+  public func connectToExistingServer(for key: String, url: URL, projectPath: String? = nil) async {
     guard let normalizedURL = LocalhostURLNormalizer.sanitize(url), let port = normalizedURL.port,
       (1...65535).contains(port) else {
       AppLogger.devServer.warning("[DevServerManager] Ignoring invalid agent server URL for key=\(key): \(url.absoluteString)")
@@ -60,7 +71,24 @@ public final class DevServerManager {
     }
     let path = projectPath.map(Self.previewPath)
     let checkout = path.map(Self.previewWorktreePath)
-    if let checkout, portBelongsToOtherCheckout(port, from: key, worktreePath: checkout) {
+    let attempt = UUID()
+    attachmentAttempts[key] = attempt
+    defer {
+      if attachmentAttempts[key] == attempt { attachmentAttempts.removeValue(forKey: key) }
+    }
+    let listener = checkout == nil ? nil : await listenerInspector.listener(on: port)
+    guard !Task.isCancelled, attachmentAttempts[key] == attempt else { return }
+    let compatibleListener = normalizedURL.host == "127.0.0.1" && listener?.acceptsIPv4 == false ? nil : listener
+    if let compatibleListener, !listenerInspector.isCurrent(compatibleListener) {
+      failServer(for: key, error: Self.externalListenerStoppedMessage(port: port))
+      return
+    }
+    let replacement: PreviewListenerIdentity? = compatibleListener.flatMap { listener in
+      guard let checkout, let directory = listener.workingDirectory,
+        Self.previewWorktreePath(directory) == checkout else { return nil }
+      return listener
+    }
+    if let checkout, portBelongsToOtherCheckout(port, from: key, worktreePath: checkout, replacement: replacement) {
       failServer(for: key, error: ResultRecipeError.portInUse(port).localizedDescription)
       return
     }
@@ -71,6 +99,7 @@ public final class DevServerManager {
     }
     AppLogger.devServer.info("[DevServerManager] Connecting key=\(key) to agent's server at \(normalizedURL.absoluteString)")
     externalServers.insert(key)
+    externalListeners[key] = compatibleListener
     serverProjectPaths[key] = path
     serverWorktreePaths[key] = checkout
     assignedPorts[key] = port
@@ -100,6 +129,7 @@ public final class DevServerManager {
     }
 
     let attempt = UUID()
+    attachmentAttempts.removeValue(forKey: key)
     launchAttempts[key] = attempt
     defer {
       if launchAttempts[key] == attempt { launchAttempts.removeValue(forKey: key) }
@@ -145,7 +175,7 @@ public final class DevServerManager {
       startingAt: detected.defaultPort,
       allowsAlternates: canOverridePort,
       claimed: occupiedPorts(excluding: key),
-      isAvailable: { $0 == releasedPort || Self.isPortAvailable($0) }
+      isAvailable: { $0 == releasedPort || portIsAvailable($0) }
     )
     guard let port = selectedPort ?? Self.fallbackPreviewPort(
       defaultPort: detected.defaultPort, isRecipe: recipe != nil, canOverridePort: canOverridePort
@@ -255,7 +285,7 @@ public final class DevServerManager {
     let action = try recipeAction(for: key, identity: identity, restart: restart)
     if action == .reuse { return }
     guard !occupiedPorts(excluding: key).contains(port),
-      (action == .restart && assignedPorts[key] == port) || Self.isPortAvailable(port)
+      (action == .restart && assignedPorts[key] == port) || portIsAvailable(port)
     else { throw ResultRecipeError.portInUse(port) }
     if action == .restart {
       let previous = processes[key]
@@ -287,23 +317,30 @@ public final class DevServerManager {
 
   /// Stops the server for a given key (session ID or project path).
   public func stopServer(for key: String) {
+    attachmentAttempts.removeValue(forKey: key)
     // External servers (started by agent) — just reset state, no process to kill
     if externalServers.contains(key) {
       AppLogger.devServer.info("[DevServerManager] Disconnecting from external server for key=\(key)")
-      externalServers.remove(key)
-      assignedPorts.removeValue(forKey: key)
-      serverProjectPaths.removeValue(forKey: key)
-      serverWorktreePaths.removeValue(forKey: key)
-      servers[key] = .idle
+      disconnectExternalServer(for: key, finalState: .idle)
       return
     }
 
     disposeManagedServer(for: key, finalState: .idle, logAction: "Stopping")
   }
 
+  private func disconnectExternalServer(for key: String, finalState: DevServerState) {
+    externalServers.remove(key)
+    externalListeners.removeValue(forKey: key)
+    assignedPorts.removeValue(forKey: key)
+    serverProjectPaths.removeValue(forKey: key)
+    serverWorktreePaths.removeValue(forKey: key)
+    servers[key] = finalState
+  }
+
   /// Marks a managed server as failed and keeps the error visible to the UI.
   public func failServer(for key: String, error: String) {
     externalServers.remove(key)
+    externalListeners.removeValue(forKey: key)
     disposeManagedServer(for: key, finalState: .failed(error: error), logAction: "Failing")
   }
 
@@ -328,6 +365,7 @@ public final class DevServerManager {
 
   /// Stops all running servers. Called on app quit.
   public func stopAllServers() {
+    attachmentAttempts.removeAll()
     for key in Array(servers.keys) {
       stopServer(for: key)
     }
@@ -338,6 +376,7 @@ public final class DevServerManager {
     finalState: DevServerState,
     logAction: String
   ) {
+    attachmentAttempts.removeValue(forKey: key)
     launchAttempts.removeValue(forKey: key)
     serverWorktreePaths.removeValue(forKey: key)
     resultRecipes.removeValue(forKey: key)
@@ -563,6 +602,7 @@ public final class DevServerManager {
 
   private func occupiedPorts(excluding key: String) -> Set<Int> {
     retiringProcesses = retiringProcesses.filter { $0.value.isRunning }
+    releaseExpiredExternalPorts()
     var occupied = Set(retiringProcesses.keys)
     for (otherKey, port) in assignedPorts where otherKey != key && holdsPort(otherKey) {
       occupied.insert(port)
@@ -570,11 +610,41 @@ public final class DevServerManager {
     return occupied
   }
 
-  private func portBelongsToOtherCheckout(_ port: Int, from key: String, worktreePath: String) -> Bool {
-    retiringProcesses[port]?.isRunning == true || assignedPorts.contains { otherKey, assignedPort in
+  private func portBelongsToOtherCheckout(_ port: Int, from key: String, worktreePath: String,
+    replacement: PreviewListenerIdentity? = nil) -> Bool {
+    if retiringProcesses[port]?.isRunning == true { return true }
+    releaseExpiredExternalPorts(matching: port, replacement: replacement)
+    return assignedPorts.contains { otherKey, assignedPort in
       otherKey != key && assignedPort == port && holdsPort(otherKey)
         && serverWorktreePaths[otherKey] != worktreePath
     }
+  }
+
+  /// A new listener can take the port before a bind probe ever sees it free.
+  /// Require an exited owner and different sockets before transferring a busy port.
+  private func releaseExpiredExternalPorts(matching port: Int? = nil, replacement: PreviewListenerIdentity? = nil) {
+    let claims = assignedPorts.filter { key, assignedPort in
+      (port == nil || assignedPort == port) && externalServers.contains(key)
+        && processes[key] == nil
+    }
+    let available = Set(claims.values).filter(portIsAvailable)
+    for (key, claimedPort) in claims {
+      let replaced: Bool
+      if let replacement, let previous = externalListeners[key] {
+        replaced = replacement.owner != previous.owner
+          && replacement.sockets.isDisjoint(with: previous.sockets)
+          && listenerInspector.hasExited(previous.owner)
+      } else {
+        replaced = false
+      }
+      if replaced || available.contains(claimedPort) {
+        disconnectExternalServer(for: key, finalState: .failed(error: Self.externalListenerStoppedMessage(port: claimedPort)))
+      }
+    }
+  }
+
+  private static func externalListenerStoppedMessage(port: Int) -> String {
+    "The agent’s preview server is no longer listening on port \(port)."
   }
 
   private func holdsPort(_ key: String) -> Bool {

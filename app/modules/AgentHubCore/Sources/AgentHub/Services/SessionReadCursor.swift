@@ -65,7 +65,17 @@ final class SessionReadCursorModel {
     state == .loaded ? cursors[key] : nil
   }
 
-  func isUnread(provider: SessionProviderKind, sessionID: String, activity: Date?) -> Bool {
+  func isUnread(
+    provider: SessionProviderKind, sessionID: String, discoveredActivity: Date?,
+    monitorState: SessionMonitorState? = nil
+  ) -> Bool {
+    // Discovery timestamps still support sessions that have no monitor snapshot.
+    // A present snapshot must meet the same evidence gate as acknowledgement.
+    let activity = if let monitorState {
+      SessionReadCursor.observed(provider: provider, sessionID: sessionID, state: monitorState)?.activity
+    } else {
+      discoveredActivity
+    }
     guard state == .loaded, let activity else { return false }
     return activity > (cursors[.init(provider: provider, sessionID: sessionID)] ?? .distantPast)
   }

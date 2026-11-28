@@ -30,12 +30,12 @@ struct WebPreviewModeTests {
 
   @MainActor
   @Test("Storybook mode reads from the same key DevServerManager.startStorybookServer writes to")
-  func storybookModeReadsFromCorrectKey() {
+  func storybookModeReadsFromCorrectKey() async {
     let sessionId = "routing-\(UUID().uuidString)"
     let url = URL(string: "http://localhost:6006")!
 
     // Simulate Storybook starting under the compound key (as startStorybookServer does)
-    DevServerManager.shared.connectToExistingServer(
+    await DevServerManager.shared.connectToExistingServer(
       for: WebPreviewMode.storybook.serverKey(for: sessionId),
       url: url
     )

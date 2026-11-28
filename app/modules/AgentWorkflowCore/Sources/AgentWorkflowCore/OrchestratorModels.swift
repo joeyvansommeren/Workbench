@@ -491,7 +491,13 @@ public struct OrchestratorQueueItem: Codable, Equatable, Identifiable, Sendable 
   public internal(set) var state: OrchestratorQueueState = .queued
   public internal(set) var revision: UInt64 = 0
   public internal(set) var attempts: [OrchestratorDispatchAttempt] = []
-  public var attempt: OrchestratorDispatchAttempt? { attempts.last }
+  public internal(set) var withdrawnAttemptIDs: [UUID]?
+  public var attempt: OrchestratorDispatchAttempt? {
+    attempts.last { withdrawnAttemptIDs?.contains($0.id) != true }
+  }
+  internal var hasWithdrawnReservation: Bool {
+    attempts.last.map { withdrawnAttemptIDs?.contains($0.id) == true } ?? false
+  }
   public internal(set) var retryCount = 0
   public internal(set) var session: OrchestratorSessionIdentity?
   public internal(set) var blockedReason: String?

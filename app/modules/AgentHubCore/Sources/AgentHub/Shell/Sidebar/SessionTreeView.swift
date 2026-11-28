@@ -280,7 +280,8 @@ struct SessionTreeSnapshot {
         model.diff = claude.localDiffSummary(for: node.session.projectPath)
         model.isUnread = !node.isPending && agentHub.sessionReadCursors.isUnread(
           provider: node.providerKind, sessionID: node.session.id,
-          activity: vm.monitorStates[node.session.id]?.lastActivityAt ?? node.session.lastActivityAt)
+          discoveredActivity: node.session.lastActivityAt,
+          monitorState: vm.monitorStates[node.session.id])
         if !node.showsApprovePill && !node.showsAnswerPill {
           model.action = SessionRowAction.make(
             attention: agentHub.sessionAttentionModel.items.first { $0.id == node.id },
