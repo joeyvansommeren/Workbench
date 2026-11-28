@@ -229,7 +229,8 @@ struct PullRequestPublicationTests {
     defer { try? FileManager.default.removeItem(atPath: path) }
     let baseline = try DatabaseQueue(path: path)
     let versions = SessionMetadataStore.migrationIdentifiers
-    #expect(Array(versions.suffix(2)) == [
+    let v25 = try #require(versions.firstIndex(of: SessionMetadataStore.MigrationID.createLinearQueueTransitions))
+    #expect(Array(versions[v25...].prefix(2)) == [
       SessionMetadataStore.MigrationID.createLinearQueueTransitions,
       SessionMetadataStore.MigrationID.addPullRequestPublications])
     try fixture.store.migrator.migrate(
