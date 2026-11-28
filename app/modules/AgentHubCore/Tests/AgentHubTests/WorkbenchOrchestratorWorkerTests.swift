@@ -80,9 +80,9 @@ struct WorkbenchOrchestratorWorkerTests {
   }
 
   @Test("Retry and redispatch need a reuse grant and the approved base in the actual checkout",
-    arguments: [true, false], [true, false], [true, false])
+    arguments: [(true, true), (true, false), (false, true), (false, false)], [true, false])
   func reuseRequiresIntegratedBase(
-    worktreeIncludesNewBase: Bool, reuseAuthorized: Bool, isRedispatchAfterWithdrawal: Bool
+    checkout: (includesNewBase: Bool, reuseAuthorized: Bool), isRedispatchAfterWithdrawal: Bool
   ) async throws {
     let fixtureRoot = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
       .appending(path: "orchestrator-retry-\(UUID().uuidString)")
@@ -96,7 +96,7 @@ struct WorkbenchOrchestratorWorkerTests {
     _ = try git(["worktree", "add", "-b", "worker/fixture", worktree.path], in: repository)
     let approvedBase = try commitFixture("accepted-prerequisite", in: repository)
 
-    if worktreeIncludesNewBase {
+    if checkout.includesNewBase {
       _ = try git(["merge", "--ff-only", approvedBase], in: worktree)
     }
     let worktreeHead = try commitFixture("independent-work", in: worktree)
@@ -108,10 +108,10 @@ struct WorkbenchOrchestratorWorkerTests {
       sourceID: "fixture-issue", key: "TEST-1", title: "Fixture")
     let driver = FixtureProviderDriver(provider: .codex)
     let adapter = WorkbenchOrchestratorWorker(worktrees: WorktreeManagementService(),
-      authorizer: FixtureAuthorizer(authorization: .init(origin: origin, reuseOwnedWorktree: reuseAuthorized)),
+      authorizer: FixtureAuthorizer(authorization: .init(origin: origin, reuseOwnedWorktree: checkout.reuseAuthorized)),
       providers: [driver])
     let result = try await adapter.launch(launch)
-    if worktreeIncludesNewBase && reuseAuthorized {
+    if checkout.includesNewBase && checkout.reuseAuthorized {
       #expect(result == .uncertain)
       #expect(await driver.starts.map(\.pendingID) == [launch.attempt.pendingLaunchID])
     } else {
