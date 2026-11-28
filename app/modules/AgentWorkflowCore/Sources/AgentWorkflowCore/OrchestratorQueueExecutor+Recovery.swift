@@ -71,7 +71,9 @@ extension OrchestratorQueueExecutor {
       }
       return true
     case .notLaunched:
-      guard [.launching, .cancelling].contains(item.state), item.session == nil else { return false }
+      guard [.launching, .reconciling, .cancelling].contains(item.state),
+        item.session == nil
+      else { return false }
       try await apply(.withdrawUnlaunchedAttempt(attemptID: attempt.id), to: item)
       return true
     case .requiresAttention(let reason):

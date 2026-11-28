@@ -466,8 +466,9 @@ extension OrchestratorQueueExecutionTests {
     #expect(await fixture.workers.redispatchedAfterWithdrawal)
   }
 
-  @Test("A cancelled dispatch still withdraws its saved reservation")
-  func cancelledDispatchWithdrawsReservation() async throws {
+  @Test("A cancelled dispatch releases its reservation and completes requested control",
+    arguments: [OrchestratorRunState.running, .paused, .stopped])
+  func cancelledDispatchWithdrawsReservation(finalState: OrchestratorRunState) async throws {
     let fixture = try DispatchFixture()
     defer { fixture.cleanUp() }
     let run = try fixture.makeRun(issueIDs: ["first"])
@@ -479,15 +480,59 @@ extension OrchestratorQueueExecutionTests {
 
     let dispatch = Task { try await executor.executeNext(runID: run.id) }
     await gate.waitForArrival()
+    do {
+      if finalState == .paused {
+        try await executor.pause(runID: run.id)
+      } else if finalState == .stopped {
+        try await executor.stop(runID: run.id)
+      }
+    } catch {
+      await gate.open()
+      throw error
+    }
     dispatch.cancel()
     await gate.open()
-    _ = await dispatch.result
+    await #expect(throws: CancellationError.self) { try await dispatch.value }
 
     let item = try await fixture.item(run.id, run.selection[0].id)
-    #expect(item.state == .queued)
+    #expect(item.state == (finalState == .stopped ? .cancelled : .queued))
     #expect(item.attempt == nil)
     #expect(item.attempts.count == 1)
     #expect(await fixture.workers.launches.isEmpty)
+    let updated = try #require(try await fixture.metadata.orchestratorRun(id: run.id))
+    #expect(updated.state == finalState)
+    #expect(updated.attention == nil)
+  }
+
+  @Test("Definitive evidence of an unissued launch resolves an unbound attempt", arguments: [false, true])
+  func reconcileUnissuedLaunch(hasSession: Bool) async throws {
+    let fixture = try DispatchFixture()
+    defer { fixture.cleanUp() }
+    let run = try fixture.makeRun(issueIDs: ["first"])
+    try await fixture.metadata.createOrchestratorRun(run)
+    let executor = fixture.executor()
+    if !hasSession { await fixture.workers.setLaunchUncertain() }
+    try await executor.start(runID: run.id)
+    _ = try await executor.executeNext(runID: run.id)
+    if hasSession { try await executor.recover(runID: run.id) }
+    let unresolved = try await fixture.item(run.id, run.selection[0].id)
+    #expect(unresolved.state == .reconciling)
+    #expect((unresolved.session != nil) == hasSession)
+    let attempt = try #require(unresolved.attempt)
+
+    await fixture.workers.setObservation(.notLaunched)
+    try await executor.recover(runID: run.id)
+    let recovered = try await fixture.item(run.id, unresolved.id)
+    let updated = try #require(try await fixture.metadata.orchestratorRun(id: run.id))
+    if hasSession {
+      #expect(recovered == unresolved)
+      #expect(updated.attention == .reconciliationRequired)
+    } else {
+      #expect(recovered.state == .queued)
+      #expect(recovered.attempt == nil)
+      #expect(recovered.attempts == [attempt])
+      #expect(updated.attention == nil)
+    }
   }
 
   @Test("Wake during the final source read prevents an operation from reaching the launcher")

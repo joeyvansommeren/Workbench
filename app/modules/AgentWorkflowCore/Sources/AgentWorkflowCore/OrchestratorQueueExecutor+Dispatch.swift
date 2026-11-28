@@ -184,8 +184,9 @@ extension OrchestratorQueueExecutor {
     let current: OrchestratorRun
     do {
       current = try await run(attempt.runID)
-    } catch is CancellationError {
-      return try await withdrawUnlaunchedReservation(attempt)
+    } catch let cancellation as CancellationError {
+      _ = try await withdrawUnlaunchedReservation(attempt)
+      throw cancellation
     }
     guard current.state == .running, current.attention == nil,
       hasAdmission(attempt.runID), !Task.isCancelled
@@ -209,13 +210,16 @@ extension OrchestratorQueueExecutor {
     async throws -> OrchestratorDispatchOutcome
   {
     // The reservation must be released even if the dispatch task was cancelled.
-    try await Task {
+    let outcome = try await Task {
       let currentItem = try await item(runID: attempt.runID, itemID: attempt.itemID)
       try await apply(.withdrawUnlaunchedAttempt(attemptID: attempt.id), to: currentItem)
+      try await confirmPauseWhenIdle(runID: attempt.runID)
       let current = try await run(attempt.runID)
       return OrchestratorDispatchOutcome.suspended(
         current.state == .running ? .runNeedsAttention : .runNotRunning)
     }.value
+    try Task.checkCancellation()
+    return outcome
   }
 
   private static func matches(_ plan: OrchestratorWorktreePlan,

@@ -321,7 +321,7 @@ public enum OrchestratorStateMachine {
     _ attemptID: UUID, item: inout OrchestratorQueueItem, run: OrchestratorRun
   ) throws {
     try validateCurrentAttempt(attemptID, item: item)
-    guard [.launching, .cancelling].contains(item.state),
+    guard [.launching, .reconciling, .cancelling].contains(item.state),
       item.session == nil, let attempt = item.attempt
     else {
       throw OrchestratorTransitionError.invalidItemTransition

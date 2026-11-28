@@ -56,7 +56,7 @@ struct OrchestratorStateMachineTests {
       .queued: [0: .blocked, 2: .launching, 7: .cancelled, 10: .skipped],
       .blocked: [1: .queued, 7: .cancelled, 10: .skipped],
       .launching: [3: .reconciling, 4: .running, 6: .failed, 7: .cancelling, 13: .queued],
-      .reconciling: [4: .running, 6: .failed, 7: .cancelling],
+      .reconciling: [4: .running, 6: .failed, 7: .cancelling, 13: .queued],
       .running: [3: .reconciling, 5: .awaitingReview, 6: .failed, 7: .cancelling],
       .awaitingReview: [11: .completed, 12: .skipped],
       .failed: [9: .launching], .cancelling: [4: .cancelling, 8: .cancelled, 13: .cancelled],
