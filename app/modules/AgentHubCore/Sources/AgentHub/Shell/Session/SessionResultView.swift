@@ -67,6 +67,8 @@ struct SessionResultView: View {
           libraryStatus
         } else if let result {
           definition(result)
+          SessionResultSourceReviewView(session: session, result: result, library: library)
+            .id([result.id, session.projectPath])
         } else {
           unrecordedResult
         }

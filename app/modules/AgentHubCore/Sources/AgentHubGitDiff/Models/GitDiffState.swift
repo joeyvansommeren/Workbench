@@ -211,9 +211,12 @@ public struct GitDiffFileEntry: Identifiable, Equatable, Sendable {
     oldRelativePath: String?,
     status: GitDiffFileStatus
   ) -> String {
-    if let oldRelativePath, !oldRelativePath.isEmpty, oldRelativePath != relativePath {
-      return "\(status.rawValue):\(oldRelativePath)->\(relativePath)"
+    // Encode path bytes so separators and canonically equivalent spellings remain distinct.
+    let destination = Data(relativePath.utf8).base64EncodedString()
+    if let oldRelativePath, !oldRelativePath.isEmpty, !oldRelativePath.utf8.elementsEqual(relativePath.utf8) {
+      let source = Data(oldRelativePath.utf8).base64EncodedString()
+      return "\(status.rawValue):\(source):\(destination)"
     }
-    return "\(status.rawValue):\(relativePath)"
+    return "\(status.rawValue):\(destination)"
   }
 }

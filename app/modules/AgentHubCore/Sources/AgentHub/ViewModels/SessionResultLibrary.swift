@@ -1,3 +1,4 @@
+import AgentHubGitDiff
 import Foundation
 
 @MainActor
@@ -7,9 +8,25 @@ final class SessionResultLibrary {
   private(set) var loadError: String?
   private(set) var isLoaded = false
   private(set) var isLoading = false
+  private var sourceReviews: [SessionResultSourceReviewKey: SessionResultSourceReview] = [:]
   private let store: (any SessionResultStoreProtocol)?
 
   init(store: (any SessionResultStoreProtocol)?) { self.store = store }
+
+  func sourceReview(for key: SessionResultSourceReviewKey) -> SessionResultSourceReview {
+    sourceReviews[key] ?? SessionResultSourceReview()
+  }
+
+  func markLastLook(_ baseline: SessionResultSourceBaseline, for key: SessionResultSourceReviewKey) {
+    sourceReviews[key] = SessionResultSourceReview(baseline: baseline)
+  }
+
+  func setSourceFileViewed(
+    _ isViewed: Bool, file: GitDiffFileEntry, in comparison: SessionResultSourceComparison,
+    for key: SessionResultSourceReviewKey
+  ) {
+    sourceReviews[key]?.setViewed(isViewed, file: file, in: comparison)
+  }
 
   func load() async {
     guard !isLoaded, !isLoading else { return }

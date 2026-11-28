@@ -253,9 +253,9 @@ private struct SidePanelShowAllFilesRow: View {
 
 // MARK: - Selected file
 
-private struct SidePanelFileDiffBody: View {
+struct SidePanelFileDiffBody: View {
   let state: SidePanelFileDiffState
-  let onShowFullDiff: () -> Void
+  let onShowFullDiff: (() -> Void)?
 
   var body: some View {
     switch state {
@@ -300,12 +300,14 @@ private struct SidePanelFileDiffBody: View {
       .padding(.top, DesignTokens.Spacing.md)
   }
 
-  private var fullDiffButton: some View {
-    Button(action: onShowFullDiff) {
-      Text("Show full diff")
-        .contentShape(Rectangle())
+  @ViewBuilder private var fullDiffButton: some View {
+    if let onShowFullDiff {
+      Button(action: onShowFullDiff) {
+        Text("Show full diff")
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(WBSecondaryButtonStyle())
     }
-    .buttonStyle(WBSecondaryButtonStyle())
   }
 
   private func truncationFooter(_ diff: SidePanelRenderedDiff) -> some View {

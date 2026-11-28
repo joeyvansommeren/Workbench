@@ -63,6 +63,64 @@ struct GitDiffServiceTests {
     #expect(!payload.isLimitedContext)
   }
 
+  @Test("compares immutable commits across diverged branches independently of HEAD and local edits")
+  func comparesPinnedCommitTrees() async throws {
+    let fixture = try GitRepoFixture.create()
+    defer { fixture.cleanup() }
+
+    for (branch, text) in [("before", "older copy"), ("after", "newer copy")] {
+      try fixture.runGit("checkout", "-b", branch, "main")
+      try text.write(toFile: fixture.repoPath + "/README.md", atomically: true, encoding: .utf8)
+      try fixture.runGit("add", "README.md")
+      try fixture.runGit("commit", "-m", branch)
+    }
+    let commits = GitCommitDiffRange(
+      before: try fixture.runGit("rev-parse", "before"), after: try fixture.runGit("rev-parse", "after"))
+    try fixture.runGit("checkout", "main")
+    try "local copy".write(toFile: fixture.repoPath + "/README.md", atomically: true, encoding: .utf8)
+
+    let service = GitDiffService()
+    let state = try await service.changedFiles(at: fixture.repoPath, commits: commits)
+    #expect(state.files.map(\.relativePath) == ["README.md"])
+    let file = try #require(state.files.first)
+    let patch = try await service.unifiedPatch(for: file, at: fixture.repoPath, commits: commits)
+    #expect(patch.contains("-older copy"))
+    #expect(patch.contains("+newer copy"))
+    #expect(!patch.contains("local copy"))
+    await #expect(throws: GitDiffError.self) {
+      try await service.changedFiles(
+        at: fixture.repoPath, commits: GitCommitDiffRange(before: "before", after: commits.after))
+    }
+  }
+
+  @Test("pinned changes retain separate patches for renames that share the old ID spelling")
+  func pinnedTreesKeepBothArrowNamedRenames() async throws {
+    let fixture = try GitRepoFixture.create()
+    defer { fixture.cleanup() }
+    try "first file\n".write(toFile: fixture.repoPath + "/x", atomically: true, encoding: .utf8)
+    try "second file\n".write(toFile: fixture.repoPath + "/x->y", atomically: true, encoding: .utf8)
+    try fixture.runGit("add", "x", "x->y")
+    try fixture.runGit("commit", "-m", "before renames")
+    let before = try fixture.runGit("rev-parse", "HEAD")
+    try fixture.runGit("mv", "x", "y->z")
+    try fixture.runGit("mv", "x->y", "z")
+    try fixture.runGit("commit", "-m", "after renames")
+    let commits = GitCommitDiffRange(before: before, after: try fixture.runGit("rev-parse", "HEAD"))
+
+    let service = GitDiffService()
+    let files = try await service.changedFiles(at: fixture.repoPath, commits: commits).files
+    #expect(files.count == 2)
+    #expect(Set(files.map(\.id)).count == 2)
+    for (old, new) in [("x", "y->z"), ("x->y", "z")] {
+      let file = try #require(files.first { $0.relativePath == new })
+      #expect(file.oldRelativePath == old)
+      #expect(file.status == .renamed)
+      let patch = try await service.unifiedPatch(for: file, at: fixture.repoPath, commits: commits)
+      #expect(patch.contains("rename from \(old)\n"))
+      #expect(patch.contains("rename to \(new)\n"))
+    }
+  }
+
   @Test("branch changes are scoped to the selected worktree", .disabled("headless-quarantine: temp-dir symlink path normalization (/var vs /private/var); see TestQuarantine.md"))
   func branchChangesAreScopedToSelectedWorktree() async throws {
     let fixture = try GitRepoFixture.create()
