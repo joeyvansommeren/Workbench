@@ -137,7 +137,10 @@ struct SessionFileWatcherApprovalModeTests {
     let fixture = try Fixture()
     defer { fixture.teardown() }
     try fixture.writeSessionFile(lines: [])
-    let sidecar = ApprovalNotificationTestSidecar()
+    let now = Date()
+    let initialRequest = SessionJSONLParser.PendingToolInfo(
+      toolName: "Write", toolUseId: "existing", timestamp: now, input: nil, codeChangeInput: nil)
+    let sidecar = ApprovalNotificationTestSidecar(initialRequest: initialRequest)
     let notifications = ApprovalNotificationTestRecorder()
     let watcher = SessionFileWatcher(
       claudePath: fixture.baseURL.path, approvalNotificationService: notifications, hookSidecarWatcher: sidecar)
@@ -146,8 +149,10 @@ struct SessionFileWatcherApprovalModeTests {
     defer { observation.cancel() }
     await watcher.startMonitoring(
       sessionId: fixture.sessionId, projectPath: fixture.projectPath, sessionFilePath: fixture.sessionFileURL.path)
+    let initialState = await watcher.getState(sessionId: fixture.sessionId)
+    #expect(initialState?.pendingToolUse?.toolUseId == "existing")
+    #expect(notifications.tools.isEmpty)
 
-    let now = Date()
     let first = SessionJSONLParser.PendingToolInfo(
       toolName: "Bash", toolUseId: "first", timestamp: now, input: nil, codeChangeInput: nil)
     let second = SessionJSONLParser.PendingToolInfo(
@@ -157,7 +162,13 @@ struct SessionFileWatcherApprovalModeTests {
       toolName: "Read", toolUseId: legacyID, timestamp: now, input: nil, codeChangeInput: nil)
     let laterLegacy = SessionJSONLParser.PendingToolInfo(
       toolName: "Edit", toolUseId: legacyID, timestamp: now.addingTimeInterval(1), input: nil, codeChangeInput: nil)
-    let observed: [SessionJSONLParser.PendingToolInfo?] = [first, first, nil, first, second, legacy, laterLegacy]
+    let missingID = SessionJSONLParser.PendingToolInfo(
+      toolName: "Grep", toolUseId: "", timestamp: now, input: nil, codeChangeInput: nil)
+    let laterMissingID = SessionJSONLParser.PendingToolInfo(
+      toolName: "Glob", toolUseId: "", timestamp: now.addingTimeInterval(1), input: nil, codeChangeInput: nil)
+    let observed: [SessionJSONLParser.PendingToolInfo?] = [
+      nil, initialRequest, first, first, nil, first, second, legacy, laterLegacy, missingID, missingID, laterMissingID,
+    ]
     for request in observed {
       sidecar.subject.send(SidecarUpdate(sessionId: fixture.sessionId, info: request))
     }
@@ -171,7 +182,7 @@ struct SessionFileWatcherApprovalModeTests {
     }
     try await states.wait(for: observed.count + 4)
 
-    #expect(notifications.tools == ["Bash", "Bash", "Read", "Edit", "AskUserQuestion"])
+    #expect(notifications.tools == ["Bash", "Bash", "Read", "Edit", "Grep", "Glob", "AskUserQuestion"])
     await watcher.stopMonitoring(sessionId: fixture.sessionId)
   }
 
@@ -287,11 +298,16 @@ struct SessionFileWatcherApprovalModeTests {
 
 private final class ApprovalNotificationTestSidecar: ClaudeHookSidecarWatcherProtocol, @unchecked Sendable {
   let subject = PassthroughSubject<SidecarUpdate, Never>()
+  let initialRequest: SessionJSONLParser.PendingToolInfo
   var updates: AnyPublisher<SidecarUpdate, Never> { subject.eraseToAnyPublisher() }
+
+  init(initialRequest: SessionJSONLParser.PendingToolInfo) {
+    self.initialRequest = initialRequest
+  }
 
   func startWatching(sessionId: String) async {}
   func stopWatching(sessionId: String) async {}
-  func pendingInfo(for sessionId: String) async -> SessionJSONLParser.PendingToolInfo? { nil }
+  func pendingInfo(for sessionId: String) async -> SessionJSONLParser.PendingToolInfo? { initialRequest }
   func permissionMode(for sessionId: String) async -> String? { nil }
   func wipeAll() async {}
 }

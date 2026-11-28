@@ -136,6 +136,13 @@ public actor SessionFileWatcher {
       hookPending: hookPendingInfo,
       permissionMode: hookPermissionMode
     )
+    // Preserve the current blocker on silent attach, even if a later observation clears it briefly.
+    var lastObservedApproval = ApprovalRequestKey(state: initialState).map {
+      BlockingNotificationPolicy.Event.claudeToolRequest(sessionID: sessionId, request: $0)
+    }
+    if let lastObservedApproval {
+      _ = BlockingNotificationPolicy.shared.claim(lastObservedApproval)
+    }
 
     // Emit initial state
     stateSubject.send(StateUpdate(sessionId: sessionId, state: initialState))
@@ -166,10 +173,6 @@ public actor SessionFileWatcher {
     var lastFileEventTime = Date()
     var lastKnownFileSize = filePosition
     var lastEmittedStatus: SessionStatus = initialState.status
-    // Attaching to a session exposes its current blocker without replaying an alert.
-    var lastObservedApproval = initialState.pendingToolUse.map {
-      BlockingNotificationPolicy.Event.claudeToolRequest(sessionID: sessionId, request: $0)
-    }
 
     let statusTimer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
 
@@ -646,7 +649,8 @@ public actor SessionFileWatcher {
       previousEvent = nil
       return
     }
-    let event = BlockingNotificationPolicy.Event.claudeToolRequest(sessionID: sessionId, request: request)
+    let event = BlockingNotificationPolicy.Event.claudeToolRequest(
+      sessionID: sessionId, request: ApprovalRequestKey(pending: request))
     guard event != previousEvent else { return }
     previousEvent = event
     guard BlockingNotificationPolicy.shared.claim(event) else { return }
