@@ -4,6 +4,17 @@ import Foundation
 @MainActor
 @Observable
 final class SessionResultViewModel {
+  private enum RecipeLookup: Equatable {
+    case loading(projectPath: String, request: UUID)
+    case loaded(projectPath: String)
+
+    var projectPath: String {
+      switch self {
+      case .loading(let projectPath, _), .loaded(let projectPath): projectPath
+      }
+    }
+  }
+
   private(set) var source: ResultSourceSnapshot?
   private(set) var recipe: ProjectLaunchRecipe?
   private(set) var suggestedRecipe: ProjectLaunchRecipe?
@@ -12,6 +23,7 @@ final class SessionResultViewModel {
   private(set) var launchMessage: String?
   private(set) var restartDestination: String?
   private var observationGeneration = 0
+  private var recipeLookup: RecipeLookup?
   private let sourceService: any ResultSourceInspecting
   private let health: any ResultHealthChecking
   private let server: any ResultServerStarting
@@ -42,34 +54,50 @@ final class SessionResultViewModel {
     }
   }
 
-  func load(projectPath: String) async {
+  func hasResolvedRecipe(for projectPath: String) -> Bool {
+    recipeLookup == .loaded(projectPath: projectPath)
+  }
+
+  @discardableResult
+  func load(projectPath: String) async -> Bool {
     invalidateSource()
     recipe = nil
     suggestedRecipe = nil
     let generation = observationGeneration
+    let lookup = RecipeLookup.loading(projectPath: projectPath, request: UUID())
+    recipeLookup = lookup
     let inspected = await sourceService.inspect(projectPath: projectPath)
+    guard recipeLookup == lookup, !Task.isCancelled else { return false }
     source = generation == observationGeneration ? inspected : ResultSourceSnapshot(
       worktreePath: inspected.worktreePath, repositoryPath: inspected.repositoryPath, identity: nil, projectPath: projectPath)
     do {
-      if let source {
-        recipe = try await recipeStore?.loadProjectLaunchRecipe(repositoryPath: source.repositoryPath)
-        if recipe == nil {
-          let detected = await Task.detached { DevServerManager.detectProject(at: projectPath) }.value
-          let prefix = source.worktreePath + "/"
-          let subdirectory = projectPath.hasPrefix(prefix) ? String(projectPath.dropFirst(prefix.count)) : ""
-          var suggestion = ProjectLaunchRecipe(repositoryPath: source.repositoryPath, workingSubdirectory: subdirectory)
-          if detected.framework.requiresDevServer || detected.framework == .unknown {
-            suggestion.executable = detected.command
-            suggestion.arguments = detected.arguments
-            if suggestion.arguments.last == "--port" || suggestion.arguments.last == "-p" {
-              suggestion.arguments.append(String(detected.defaultPort))
-            }
+      let savedRecipe = try await recipeStore?.loadProjectLaunchRecipe(repositoryPath: inspected.repositoryPath)
+      guard recipeLookup == lookup, !Task.isCancelled else { return false }
+      if savedRecipe == nil {
+        let detected = await Task.detached { DevServerManager.detectProject(at: projectPath) }.value
+        guard recipeLookup == lookup, !Task.isCancelled else { return false }
+        let prefix = inspected.worktreePath + "/"
+        let subdirectory = projectPath.hasPrefix(prefix) ? String(projectPath.dropFirst(prefix.count)) : ""
+        var suggestion = ProjectLaunchRecipe(repositoryPath: inspected.repositoryPath, workingSubdirectory: subdirectory)
+        if detected.framework.requiresDevServer || detected.framework == .unknown {
+          suggestion.executable = detected.command
+          suggestion.arguments = detected.arguments
+          if suggestion.arguments.last == "--port" || suggestion.arguments.last == "-p" {
+            suggestion.arguments.append(String(detected.defaultPort))
           }
-          suggestedRecipe = suggestion
         }
+        suggestedRecipe = suggestion
       }
+      recipe = savedRecipe
+      recipeLookup = .loaded(projectPath: projectPath)
       error = nil
-    } catch { self.error = error.localizedDescription }
+      return true
+    } catch {
+      guard recipeLookup == lookup, !Task.isCancelled else { return false }
+      recipeLookup = nil
+      self.error = error.localizedDescription
+      return false
+    }
   }
 
   func save(_ definition: SessionResult, recipe: ProjectLaunchRecipe?, library: SessionResultLibrary) async -> Bool {
@@ -108,23 +136,30 @@ final class SessionResultViewModel {
 
       var result = definition
       result.revise(sourceIdentity: inspected.identity)
+      let lookup = recipeLookup
+      let lookupPath = lookup?.projectPath ?? definition.projectPath
       try await library.save(result, recipe: validatedRecipe)
-      if let validatedRecipe { self.recipe = validatedRecipe }
+      if let validatedRecipe, recipeLookup == lookup, definition.matches(projectPath: lookupPath) {
+        self.recipe = validatedRecipe
+        suggestedRecipe = nil
+        recipeLookup = .loaded(projectPath: lookupPath)
+      }
       error = nil
       return true
     } catch { self.error = error.localizedDescription; return false }
   }
 
   func decide(_ decision: SessionProductDecision, result: SessionResult,
-    correction: String = "", library: SessionResultLibrary) async {
+    correction: String = "", library: SessionResultLibrary, isReviewCurrent: () -> Bool = { true }) async {
     let generation = observationGeneration
-    source = await sourceService.inspect(projectPath: result.projectPath)
+    let inspected = await sourceService.inspect(projectPath: result.projectPath)
     guard generation == observationGeneration,
-      library.records[result.id]?.revision == result.revision else {
+      library.records[result.id]?.revision == result.revision, isReviewCurrent() else {
       invalidateSource()
       error = "The result changed during review. Refresh the evidence and try again."
       return
     }
+    source = inspected
     guard decision != .accepted || result.freshness(comparedTo: source?.identity) != .stale else {
       error = ResultLaunchError.stale.localizedDescription; return
     }
@@ -144,10 +179,10 @@ final class SessionResultViewModel {
     var requestedDestination: String?
     defer { isOpening = false }
     do {
-      await load(projectPath: result.projectPath)
+      let recipeLoaded = await load(projectPath: result.projectPath)
       try Task.checkCancellation()
       // A failed recipe load must not launch with stale settings from another repository.
-      if error != nil { throw ResultLaunchError.unavailableStore }
+      guard recipeLoaded else { throw ResultLaunchError.unavailableStore }
       let fallback = result.kind == .native ? recipe?.nativeTarget ?? "" : recipe?.destination ?? ""
       let destination = override ?? (result.destination.isEmpty ? fallback : result.destination)
       var filePathBase = result.filePathBase

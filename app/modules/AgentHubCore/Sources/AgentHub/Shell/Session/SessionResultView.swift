@@ -15,8 +15,7 @@ struct SessionResultView: View {
   @State private var editing = false
   @State private var showingFinish = false
   @State private var refreshingEvidence = false
-  @State private var correction = ""
-  @State private var correctionContext: SessionResultFeedbackContext?
+  @State private var correctionDraft = SessionResultCorrectionDraft()
   @State private var feedbackReview: SessionResultFeedbackReview?
   @State private var alternativeID: UUID?
 
@@ -61,7 +60,14 @@ struct SessionResultView: View {
       state: sessionViewModel.monitorStates[session.id], recipe: model.recipe)
   }
   private var feedbackContext: SessionResultFeedbackContext? {
-    result.flatMap { SessionResultFeedbackContext(result: $0, alternativeID: alternativeID, recipe: model.recipe) }
+    guard let result, model.hasResolvedRecipe(for: session.projectPath) else { return nil }
+    return SessionResultFeedbackContext(result: result, alternativeID: alternativeID, recipe: model.recipe)
+  }
+  private var correctionScope: SessionResultFeedbackContext? {
+    guard let result else { return nil }
+    let recipe = model.hasResolvedRecipe(for: session.projectPath) ? model.recipe : nil
+    return SessionResultFeedbackContext(
+      result: result, alternativeID: alternativeID, recipe: recipe, allowsWholeResult: true)
   }
 
   var body: some View {
@@ -292,7 +298,8 @@ struct SessionResultView: View {
   }
 
   private func decision(_ result: SessionResult) -> some View {
-    VStack(alignment: .leading, spacing: 10) {
+    let scope = correctionScope
+    return VStack(alignment: .leading, spacing: 10) {
       Divider()
       if result.decision == .accepted {
         Text("Recorded result accepted · \(result.decidedAt?.formatted() ?? "Time not recorded")")
@@ -307,21 +314,31 @@ struct SessionResultView: View {
         Text(result.correction)
       }
       TextField("Correction for this result", text: Binding(
-        get: { correction },
+        get: {
+          guard let scope, scope == correctionScope else { return "" }
+          return correctionDraft.text(in: scope)
+        },
         set: {
-          correction = $0
-          correctionContext = feedbackContext
+          guard let scope, scope == correctionScope else { return }
+          correctionDraft.edit($0, in: scope)
         }), axis: .vertical)
         .lineLimit(2...5)
+        .id(scope)
+        .disabled(scope == nil)
       VStack(alignment: .leading, spacing: 10) {
         Button("Save correction") {
-          Task { await model.decide(.changesRequested, result: result, correction: correction, library: library) }
-        }.disabled(correction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          guard let scope, scope == correctionScope, correctionDraft.item(in: scope) != nil else { return }
+          let correction = correctionDraft.text(in: scope)
+          Task {
+            await model.decide(.changesRequested, result: result, correction: correction, library: library) {
+              scope == correctionScope
+            }
+          }
+        }.disabled(scope.flatMap { correctionDraft.item(in: $0) } == nil)
         Button("Review feedback…") {
           guard let feedbackContext else { return }
-          let initialItem = correctionContext == feedbackContext
-            ? SessionResultFeedbackItem(text: correction) : nil
-          feedbackReview = SessionResultFeedbackReview(context: feedbackContext, initialItem: initialItem)
+          feedbackReview = SessionResultFeedbackReview(
+            context: feedbackContext, initialItem: correctionDraft.item(in: feedbackContext))
         }.disabled(feedbackContext == nil)
         Button("Accept recorded result") {
           Task { await model.decide(.accepted, result: result, library: library) }

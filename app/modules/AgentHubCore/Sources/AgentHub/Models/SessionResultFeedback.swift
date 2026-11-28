@@ -2,7 +2,7 @@ import Foundation
 
 /// The saved output a feedback batch refers to. Session IDs alone can collide
 /// across providers, and a prototype can have several different destinations.
-struct SessionResultFeedbackContext: Equatable {
+struct SessionResultFeedbackContext: Hashable {
   let provider: SessionProviderKind
   let sessionID: String
   let projectPath: String
@@ -15,11 +15,11 @@ struct SessionResultFeedbackContext: Equatable {
   let filePathBase: ResultFilePathBase?
   let workingSubdirectory: String
 
-  init?(result: SessionResult, alternativeID: UUID?, recipe: ProjectLaunchRecipe?) {
+  init?(result: SessionResult, alternativeID: UUID?, recipe: ProjectLaunchRecipe?, allowsWholeResult: Bool = false) {
     let selectedAlternative: SessionResultAlternative?
     if result.kind == .prototype, !result.alternatives.isEmpty {
-      guard let selected = result.alternatives.first(where: { $0.id == alternativeID }) else { return nil }
-      selectedAlternative = selected
+      selectedAlternative = result.alternatives.first { $0.id == alternativeID }
+      guard selectedAlternative != nil || allowsWholeResult else { return nil }
     } else {
       selectedAlternative = nil
     }
@@ -58,7 +58,13 @@ struct SessionResultFeedbackContext: Equatable {
     if let sourceIdentity { lines.append("Recorded source: \(sourceIdentity)") }
     if !versionLabel.isEmpty { lines.append("Version: \(versionLabel)") }
     if let alternative { lines.append("Alternative: \(alternative.name)") }
-    if !destination.isEmpty { lines.append("Saved destination: \(destination)") }
+    if !destination.isEmpty {
+      let route = Self.destinationForExport(destination)
+      lines.append("Saved destination: \(route ?? "URL withheld")")
+      if route != destination {
+        lines.append("URL credentials, query, and fragment are omitted.")
+      }
+    }
     if ResultFilePathBase.applies(to: destination) {
       switch filePathBase {
       case .worktreeRoot: lines.append("Path base: worktree root")
@@ -74,6 +80,41 @@ struct SessionResultFeedbackContext: Equatable {
       lines.append(item.text)
     }
     return lines.joined(separator: "\n")
+  }
+
+  private static func destinationForExport(_ destination: String) -> String? {
+    let value = destination.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let scheme = value.range(of: #"^[A-Za-z][A-Za-z0-9+.-]*:"#, options: .regularExpression) {
+      guard ["http:", "https:"].contains(value[scheme].lowercased()) else { return nil }
+    } else if !value.hasPrefix("//") {
+      return destination
+    }
+    guard var components = URLComponents(string: value), let host = components.host, !host.isEmpty else { return nil }
+    guard components.user != nil || components.password != nil || components.query != nil || components.fragment != nil
+    else { return destination }
+    components.user = nil
+    components.password = nil
+    components.query = nil
+    components.fragment = nil
+    return components.string
+  }
+}
+
+struct SessionResultCorrectionDraft {
+  private var context: SessionResultFeedbackContext?
+  private var text = ""
+
+  mutating func edit(_ text: String, in context: SessionResultFeedbackContext) {
+    self.context = context
+    self.text = text
+  }
+
+  func text(in context: SessionResultFeedbackContext) -> String {
+    self.context == context ? text : ""
+  }
+
+  func item(in context: SessionResultFeedbackContext) -> SessionResultFeedbackItem? {
+    SessionResultFeedbackItem(text: text(in: context))
   }
 }
 
