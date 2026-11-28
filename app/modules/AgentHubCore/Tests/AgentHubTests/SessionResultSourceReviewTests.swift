@@ -89,6 +89,22 @@ struct SessionResultSourceReviewTests {
     library.setSourceFileViewed(true, file: file, in: comparison, for: key)
     #expect(!library.sourceReview(for: key).isViewed(file, in: comparison))
   }
+
+  @Test func viewedFlagOnlyMarksTheChosenRename() {
+    let baseline = SessionResultSourceBaseline(
+      commit: "old", worktreePath: "/checkout", repositoryPath: "/repository", capturedAt: .distantPast)
+    let first = GitDiffFileEntry(
+      filePath: "/checkout/y->z", relativePath: "y->z", oldRelativePath: "x", additions: 0, deletions: 0, status: .renamed)
+    let second = GitDiffFileEntry(
+      filePath: "/checkout/z", relativePath: "z", oldRelativePath: "x->y", additions: 0, deletions: 0, status: .renamed)
+    let comparison = SessionResultSourceComparison(
+      baseline: baseline, commits: GitCommitDiffRange(before: baseline.commit, after: "new"), files: [first, second])
+    var review = SessionResultSourceReview(baseline: baseline)
+    review.setViewed(true, file: first, in: comparison)
+
+    #expect(review.isViewed(first, in: comparison))
+    #expect(!review.isViewed(second, in: comparison))
+  }
 }
 
 private actor ReviewTestSource: ResultSourceInspecting {
