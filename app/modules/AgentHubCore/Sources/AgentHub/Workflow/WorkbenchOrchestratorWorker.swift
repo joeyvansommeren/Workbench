@@ -87,7 +87,8 @@ public actor WorkbenchOrchestratorWorker: OrchestratorWorkerLaunching {
       else { return .requiresAttention(.worktreeApprovalRequired) }
       authorization = granted
       path = try await resolvedLaunchPath(
-        plan, reuse: authorization.reuseOwnedWorktree, isRetry: launch.attempt.predecessorID != nil)
+        plan, reuse: authorization.reuseOwnedWorktree,
+        isRetryOrRedispatch: launch.attempt.predecessorID != nil || launch.isRedispatchAfterWithdrawal)
       try Task.checkCancellation()
       guard try currentCheckoutContainsBase(plan) else {
         return .requiresAttention(.worktreeApprovalRequired)
@@ -134,7 +135,7 @@ public actor WorkbenchOrchestratorWorker: OrchestratorWorkerLaunching {
     return matches.count == 1 ? matches.first : nil
   }
 
-  private func resolvedLaunchPath(_ plan: OrchestratorWorktreePlan, reuse: Bool, isRetry: Bool)
+  private func resolvedLaunchPath(_ plan: OrchestratorWorktreePlan, reuse: Bool, isRetryOrRedispatch: Bool)
     async throws -> String
   {
     let approvedRoot = plan.repository.repositoryPath
@@ -152,7 +153,7 @@ public actor WorkbenchOrchestratorWorker: OrchestratorWorkerLaunching {
       launchPath: expectedLaunch, worktreeRoot: plan.worktreePath, repoRoot: approvedRoot)
     let result: String
     if reuse {
-      guard isRetry else { throw OrchestratorWorktreeLaunchError.mappingChanged }
+      guard isRetryOrRedispatch else { throw OrchestratorWorktreeLaunchError.mappingChanged }
       let registered = try await worktrees.listWorktrees(at: approvedRoot)
       guard registered.contains(where: {
         $0.isWorktree && $0.path.utf8.elementsEqual(plan.worktreePath.utf8)

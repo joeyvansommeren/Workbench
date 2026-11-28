@@ -79,9 +79,11 @@ struct WorkbenchOrchestratorWorkerTests {
     #expect(try git(["rev-parse", "HEAD"], in: worktree) == commit)
   }
 
-  @Test("Retry needs both a reuse grant and the approved base in the actual checkout",
-    arguments: [true, false], [true, false])
-  func retryRequiresIntegratedBase(worktreeIncludesNewBase: Bool, reuseAuthorized: Bool) async throws {
+  @Test("Retry and redispatch need a reuse grant and the approved base in the actual checkout",
+    arguments: [true, false], [true, false], [true, false])
+  func reuseRequiresIntegratedBase(
+    worktreeIncludesNewBase: Bool, reuseAuthorized: Bool, isRedispatchAfterWithdrawal: Bool
+  ) async throws {
     let fixtureRoot = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
       .appending(path: "orchestrator-retry-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: fixtureRoot) }
@@ -100,7 +102,8 @@ struct WorkbenchOrchestratorWorkerTests {
     let worktreeHead = try commitFixture("independent-work", in: worktree)
 
     let launch = try makeLaunch(repositoryPath: repositoryPath, worktreePath: worktree.path,
-      baseCommit: approvedBase, predecessorID: UUID())
+      baseCommit: approvedBase, predecessorID: isRedispatchAfterWithdrawal ? nil : UUID(),
+      isRedispatchAfterWithdrawal: isRedispatchAfterWithdrawal)
     let origin = SessionLaunchOrigin(source: .linear, accountID: "fixture-account",
       sourceID: "fixture-issue", key: "TEST-1", title: "Fixture")
     let driver = FixtureProviderDriver(provider: .codex)
@@ -132,7 +135,8 @@ struct WorkbenchOrchestratorWorkerTests {
   }
 
   private func makeLaunch(repositoryPath: String, worktreePath: String, launchPath: String? = nil,
-    baseCommit: String = String(repeating: "a", count: 40), predecessorID: UUID? = nil
+    baseCommit: String = String(repeating: "a", count: 40), predecessorID: UUID? = nil,
+    isRedispatchAfterWithdrawal: Bool = false
   ) throws -> OrchestratorWorkerLaunch
   {
     let source = try OrchestratorSourceIdentity(trackerID: "linear",
@@ -147,7 +151,7 @@ struct WorkbenchOrchestratorWorkerTests {
     return .init(attempt: attempt,
       plan: .init(repository: repository, worktreePath: worktreePath,
         launchPath: launchPath, branchName: "worker/fixture", baseCommitID: baseCommit),
-      snapshot: snapshot)
+      snapshot: snapshot, isRedispatchAfterWithdrawal: isRedispatchAfterWithdrawal)
   }
 
   private func git(_ arguments: [String], in directory: URL) throws -> String {
