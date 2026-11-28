@@ -20,6 +20,22 @@ struct SessionDetailStateModelTests {
     #expect(model.sidePanelSegment(for: "claude-b") == .diff)
   }
 
+  @Test("Explicit CI evidence reveals GitHub even when its segment was already selected")
+  func explicitCIEvidenceRevealsPanel() {
+    let model = SessionDetailStateModel()
+    model.setSidePanelSegment(.gitHub, for: "claude-main")
+    #expect(!model.showsOrchestratorEvidence(for: "claude-main"))
+
+    model.openEvidence(.gitHub, for: "claude-main")
+    #expect(model.showsOrchestratorEvidence(for: "claude-main"))
+    #expect(model.sidePanelSegment(for: "claude-main") == .gitHub)
+    #expect(!model.showsOrchestratorEvidence(for: "codex-main"))
+
+    model.setShowsOrchestratorEvidence(false, for: "claude-main")
+    model.openEvidence(.gitHub, for: "claude-main")
+    #expect(model.showsOrchestratorEvidence(for: "claude-main"))
+  }
+
   @Test("Opening a file routes the session to Files with a navigation request")
   func openFileSwitchesToFiles() {
     let model = SessionDetailStateModel()

@@ -22,6 +22,7 @@ final class SessionDetailStateModel {
   private(set) var editorStates: [String: MonitoringEditorState] = [:]
   /// Side-panel segment per session.
   private(set) var sidePanelSegments: [String: SidePanelSegment] = [:]
+  private var orchestratorEvidenceVisibility: [String: Bool] = [:]
 
   /// Identifies this window's entry in the cross-window saved list
   /// (`OpenSessionTabsAggregate`).
@@ -111,6 +112,19 @@ final class SessionDetailStateModel {
     MainThreadStallMonitor.breadcrumb("side panel: \(segment.rawValue)")
   }
 
+  func showsOrchestratorEvidence(for id: String) -> Bool {
+    orchestratorEvidenceVisibility[id] ?? false
+  }
+
+  func setShowsOrchestratorEvidence(_ shows: Bool, for id: String) {
+    orchestratorEvidenceVisibility[id] = shows
+  }
+
+  func openEvidence(_ segment: SidePanelSegment, for id: String) {
+    setSidePanelSegment(segment, for: id)
+    setShowsOrchestratorEvidence(true, for: id)
+  }
+
   // MARK: - Pending → resolved
 
   /// A launching session keeps its content mode and side-panel segment when
@@ -119,10 +133,13 @@ final class SessionDetailStateModel {
     for (pendingID, sessionID) in history {
       let pendingKey = SidebarSessionItemID.pending(provider: provider, pendingId: pendingID)
       guard editorStates[pendingKey] != nil || sidePanelSegments[pendingKey] != nil
-        || resultVisibility[pendingKey] != nil else { continue }
+        || resultVisibility[pendingKey] != nil || orchestratorEvidenceVisibility[pendingKey] != nil
+      else { continue }
       let resolvedKey = SidebarSessionItemID.monitored(provider: provider, sessionId: sessionID)
       resultVisibility[resolvedKey] = resultVisibility[resolvedKey] ?? resultVisibility[pendingKey]
       resultVisibility[pendingKey] = nil
+      let pendingEvidence = orchestratorEvidenceVisibility.removeValue(forKey: pendingKey)
+      orchestratorEvidenceVisibility[resolvedKey] = orchestratorEvidenceVisibility[resolvedKey] ?? pendingEvidence
       editorStates[resolvedKey] = editorStates[resolvedKey] ?? editorStates[pendingKey]
       sidePanelSegments[resolvedKey] = sidePanelSegments[resolvedKey] ?? sidePanelSegments[pendingKey]
       editorStates[pendingKey] = nil
@@ -135,6 +152,7 @@ final class SessionDetailStateModel {
   func prune(availableIDs: Set<String>) {
     let isKept: (String) -> Bool = { availableIDs.contains($0) || Self.isPending($0) }
     resultVisibility = resultVisibility.filter { isKept($0.key) }
+    orchestratorEvidenceVisibility = orchestratorEvidenceVisibility.filter { isKept($0.key) }
     if editorStates.keys.contains(where: { !isKept($0) }) {
       editorStates = editorStates.filter { isKept($0.key) }
     }
