@@ -91,6 +91,7 @@ public final class JiraSprintViewModel {
   /// Ticket keys with a session launch in flight (prevents double starts).
   public private(set) var startingSessionKeys = Set<String>()
   private var loadedStatuses: [(name: String, category: String?)] = []
+  private var toDoStatusIDs: [String: Set<String>] = [:]
 
   // MARK: Sync
 
@@ -188,19 +189,18 @@ public final class JiraSprintViewModel {
   public var selectedSprint: JiraSprint? { sprints.first { $0.id == selectedSprintID } }
 
   func queuePreviewScope(for column: String) -> JiraQueuePreviewScope? {
-    guard let account, let board = selectedBoard, let sprint = selectedSprint else { return nil }
-    let columnTickets = sprintTickets.filter { $0.status == column }
-    let statusIDs = columnTickets.compactMap(\.statusID)
-    guard statusIDs.count == columnTickets.count,
-      columnTickets.allSatisfy({ $0.statusCategory == "new" })
+    guard state == .loaded, service is any JiraSprintTicketReading,
+      let account, let board = selectedBoard, let sprint = selectedSprint, let statusIDs = toDoStatusIDs[column]
     else { return nil }
     return JiraQueuePreviewScope(account: account, board: board, sprint: sprint, column: column,
-      statusIDs: Set(statusIDs))
+      statusIDs: statusIDs)
   }
 
   func loadQueuePreview(_ scope: JiraQueuePreviewScope) async throws -> JiraQueuePreview {
-    guard queuePreviewScope(for: scope.column) == scope else { throw JiraQueuePreviewError.scopeChanged }
-    let preview = try await JiraQueuePreview.load(scope: scope, using: service)
+    guard queuePreviewScope(for: scope.column) == scope,
+      let source = service as? (any JiraBoardBrowsing & JiraSprintTicketReading)
+    else { throw JiraQueuePreviewError.scopeChanged }
+    let preview = try await JiraQueuePreview.load(scope: scope, using: source)
     guard queuePreviewScope(for: scope.column) == scope else { throw JiraQueuePreviewError.scopeChanged }
     return preview
   }
@@ -331,7 +331,9 @@ public final class JiraSprintViewModel {
     guard state != .loading else { return }
     state = .loading
     do {
-      if account == nil { account = try await service.currentAccount() }
+      let connected = try await service.currentAccount()
+      if let account, account != connected { resetForNewAccount() }
+      account = connected
       if boards.isEmpty { boards = try await service.boards() }
       if selectedBoard == nil { selectedBoardID = boards.first?.id }
       try await loadSprintsAndTickets(isRefresh: !sprintTickets.isEmpty)
@@ -350,6 +352,23 @@ public final class JiraSprintViewModel {
 
   public func dismissRefreshError() {
     refreshError = nil
+  }
+
+  private func resetForNewAccount() {
+    closeTicket()
+    cancelSyncPlanning()
+    syncPlan = nil
+    syncSkipped = []
+    boards = []
+    sprints = []
+    selectedBoardID = nil
+    selectedSprintID = nil
+    sprintTickets = []
+    loadedStatuses = []
+    toDoStatusIDs = [:]
+    pullRequestsByTicket = [:]
+    loadingPullRequestKeys = []
+    statusNotice = nil
   }
 
   /// Loads once in the background, e.g. so sessions can show their ticket chip.
@@ -392,6 +411,7 @@ public final class JiraSprintViewModel {
       sprints = []
       sprintTickets = []
       loadedStatuses = []
+      toDoStatusIDs = [:]
       return
     }
     do {
@@ -409,6 +429,7 @@ public final class JiraSprintViewModel {
     guard let sprintID = selectedSprintID else {
       sprintTickets = []
       loadedStatuses = []
+      toDoStatusIDs = [:]
       return
     }
     sprintTickets = try await service.searchTickets(jql: "sprint = \(sprintID) ORDER BY rank", limit: 300)
@@ -417,6 +438,12 @@ public final class JiraSprintViewModel {
       statuses.append((ticket.status ?? "No status", ticket.statusCategory))
     }
     loadedStatuses = statuses
+    let byColumn = Dictionary(grouping: sprintTickets, by: { $0.status ?? "No status" })
+    toDoStatusIDs = byColumn.compactMapValues { tickets in
+      let ids = tickets.compactMap(\.statusID)
+      guard ids.count == tickets.count, tickets.allSatisfy({ $0.statusCategory == "new" }) else { return nil }
+      return Set(ids)
+    }
   }
 
   /// Runs the Atlassian CLI browser login, then reloads.
@@ -426,7 +453,6 @@ public final class JiraSprintViewModel {
     defer { isConnecting = false }
     do {
       try await service.authenticate()
-      account = nil
       boards = []
       await load()
     } catch {
@@ -468,8 +494,10 @@ public final class JiraSprintViewModel {
     else { return }
     loadingPullRequestKeys.insert(key)
     let owner = gitHubOwner(repositoryPath)
+    let observedAccount = account
     Task {
       let found = (try? await pullRequestSearch.searchPullRequests(mentioning: key, owner: owner)) ?? []
+      guard self.account == observedAccount else { return }
       self.pullRequestsByTicket[key] = found
       self.loadingPullRequestKeys.remove(key)
     }

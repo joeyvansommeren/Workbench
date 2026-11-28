@@ -1,7 +1,8 @@
 import SwiftUI
 
+@MainActor
 struct JiraQueuePreviewSheet: View {
-  private enum State {
+  private enum LoadState {
     case loading
     case loaded(JiraQueuePreview)
     case failed(String)
@@ -11,7 +12,7 @@ struct JiraQueuePreviewSheet: View {
   let load: @MainActor (JiraQueuePreviewScope) async throws -> JiraQueuePreview
 
   @Environment(\.dismiss) private var dismiss
-  @State private var state = State.loading
+  @State private var state = LoadState.loading
   @State private var reload = 0
 
   var body: some View {

@@ -8,6 +8,10 @@ public protocol JiraTicketSearching: Sendable {
   func searchTickets(jql: String, limit: Int) async throws -> [JiraTicketSnapshot]
 }
 
+public protocol JiraSprintTicketReading: Sendable {
+  func sprintTickets(boardID: Int, sprintID: Int, jql: String, limit: Int) async throws -> [JiraTicketSnapshot]
+}
+
 public protocol JiraTicketTransitioning: Sendable {
   /// Moves a ticket to the named workflow status (e.g. "In Progress").
   func transition(key: String, toStatus status: String) async throws
@@ -18,7 +22,7 @@ public protocol JiraAuthenticating: Sendable {
   func authenticate() async throws
 }
 
-public actor ACLITicketReader: JiraTicketReading, JiraTicketSearching,
+public actor ACLITicketReader: JiraTicketReading, JiraTicketSearching, JiraSprintTicketReading,
   JiraAuthenticating, JiraTicketTransitioning
 {
   private static let fields = [
@@ -84,13 +88,20 @@ public actor ACLITicketReader: JiraTicketReading, JiraTicketSearching,
     else {
       throw JiraTicketReaderError.invalidResponse
     }
-    let fetchedAt = now()
-    return objects.compactMap { object in
-      guard let object = object as? [String: Any], let key = object["key"] as? String else {
-        return nil
-      }
-      return try? Self.parse(object: object, fallbackKey: key, fetchedAt: fetchedAt)
+    return Self.parseTickets(objects, fetchedAt: now())
+  }
+
+  public func sprintTickets(boardID: Int, sprintID: Int, jql: String, limit: Int) async throws -> [JiraTicketSnapshot] {
+    let result = try await runner.run(arguments: [
+      "jira", "sprint", "list-workitems", "--board", String(boardID), "--sprint", String(sprintID),
+      "--jql", jql, "--json", "--paginate", "--limit", String(limit), "--fields", Self.searchFields.joined(separator: ","),
+    ])
+    try Self.requireSuccess(result)
+    let json = try JSONSerialization.jsonObject(with: result.standardOutput)
+    guard let objects = (json as? [Any]) ?? ((json as? [String: Any])?["issues"] as? [Any]) else {
+      throw JiraTicketReaderError.invalidResponse
     }
+    return Self.parseTickets(objects, fetchedAt: now())
   }
 
   public func transition(key: String, toStatus status: String) async throws {
@@ -109,6 +120,13 @@ public actor ACLITicketReader: JiraTicketReading, JiraTicketSearching,
   }
 
   private static let searchFields = ["key", "issuetype", "summary", "status", "assignee", "priority"]
+
+  private static func parseTickets(_ objects: [Any], fetchedAt: Date) -> [JiraTicketSnapshot] {
+    objects.compactMap { object in
+      guard let object = object as? [String: Any], let key = object["key"] as? String else { return nil }
+      return try? parse(object: object, fallbackKey: key, fetchedAt: fetchedAt)
+    }
+  }
 
   static func requireSuccess(_ result: JiraCLICommandResult) throws {
     guard result.exitCode == 0 else {

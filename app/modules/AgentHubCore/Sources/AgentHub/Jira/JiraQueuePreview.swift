@@ -33,14 +33,15 @@ struct JiraQueuePreview: Equatable, Sendable {
   let isLimited: Bool
 
   static func load(
-    scope: JiraQueuePreviewScope, using source: any JiraBoardBrowsing & JiraTicketSearching
+    scope: JiraQueuePreviewScope, using source: any JiraBoardBrowsing & JiraSprintTicketReading
   ) async throws -> JiraQueuePreview {
     guard try await source.currentAccount() == scope.account else { throw JiraQueuePreviewError.accountChanged }
     try await verifySprint(scope, using: source)
 
     let statuses = scope.statusIDs.sorted().joined(separator: ", ")
-    let jql = "sprint = \(scope.sprint.id) AND assignee = currentUser() AND status in (\(statuses)) ORDER BY rank"
-    let matches = try await source.searchTickets(jql: jql, limit: ticketLimit + 1)
+    let jql = "assignee = currentUser() AND status in (\(statuses)) ORDER BY rank"
+    let matches = try await source.sprintTickets(boardID: scope.board.id, sprintID: scope.sprint.id,
+      jql: jql, limit: ticketLimit + 1)
 
     try await verifySprint(scope, using: source)
     guard try await source.currentAccount() == scope.account else { throw JiraQueuePreviewError.accountChanged }

@@ -19,7 +19,9 @@ struct JiraQueuePreviewTests {
     #expect(preview.tickets.map(\.key) == ["TEST-3", "TEST-1"])
     #expect(!preview.isLimited)
     #expect(await source.checkedBoards == [11, 11])
-    #expect(await source.queries == ["sprint = 22 AND assignee = currentUser() AND status in (7, 8) ORDER BY rank"])
+    #expect(await source.searchedBoards == [11])
+    #expect(await source.searchedSprints == [22])
+    #expect(await source.queries == ["assignee = currentUser() AND status in (7, 8) ORDER BY rank"])
     #expect(await source.limits == [51])
   }
 
@@ -87,11 +89,13 @@ struct JiraQueuePreviewTests {
   }
 }
 
-private actor QueuePreviewJiraSource: JiraBoardBrowsing, JiraTicketSearching {
+private actor QueuePreviewJiraSource: JiraBoardBrowsing, JiraSprintTicketReading {
   private var accounts: [JiraAccount]
   private var sprints: [[JiraSprint]]
   private let tickets: [JiraTicketSnapshot]
   private(set) var checkedBoards: [Int] = []
+  private(set) var searchedBoards: [Int] = []
+  private(set) var searchedSprints: [Int] = []
   private(set) var queries: [String] = []
   private(set) var limits: [Int] = []
 
@@ -114,7 +118,9 @@ private actor QueuePreviewJiraSource: JiraBoardBrowsing, JiraTicketSearching {
     return try #require(sprints.first)
   }
 
-  func searchTickets(jql: String, limit: Int) async throws -> [JiraTicketSnapshot] {
+  func sprintTickets(boardID: Int, sprintID: Int, jql: String, limit: Int) async throws -> [JiraTicketSnapshot] {
+    searchedBoards.append(boardID)
+    searchedSprints.append(sprintID)
     queries.append(jql)
     limits.append(limit)
     return tickets

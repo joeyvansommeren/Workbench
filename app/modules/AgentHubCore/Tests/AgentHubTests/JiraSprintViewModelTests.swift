@@ -53,6 +53,46 @@ struct JiraSprintViewModelTests {
     #expect(viewModel.queuePreviewScope(for: "Open") == nil)
   }
 
+  @Test("A failed optimistic status move keeps the verified To do column scope")
+  func queueScopeSurvivesFailedTransition() async throws {
+    let service = MockJiraSprintService(tickets: [
+      JiraTicketSnapshot(key: "TEST-1", summary: "First", status: "To Do", statusID: "9", statusCategory: "new"),
+    ])
+    let viewModel = JiraSprintViewModel(service: service, userDefaults: Self.makeDefaults())
+    await viewModel.load()
+    let scope = try #require(viewModel.queuePreviewScope(for: "To Do"))
+
+    await service.failTransitions(JiraTicketReaderError.invalidResponse)
+    await viewModel.moveTicket("TEST-1", toStatus: "In Progress", category: "indeterminate")
+
+    #expect(viewModel.queuePreviewScope(for: "To Do") == scope)
+  }
+
+  @Test("Refreshing after a CLI account switch resets the selected board and open ticket")
+  func refreshesForNewAccount() async throws {
+    let service = MockJiraSprintService(tickets: [
+      JiraTicketSnapshot(key: "TEST-1", summary: "First", status: "To Do", statusID: "9", statusCategory: "new"),
+    ])
+    let viewModel = JiraSprintViewModel(service: service, userDefaults: Self.makeDefaults())
+    await viewModel.load()
+    await viewModel.selectBoard(2)
+    viewModel.openTicket("TEST-1")
+    let previous = try #require(viewModel.queuePreviewScope(for: "To Do"))
+    let newAccount = JiraAccount(site: "another.example.test", email: "me@example.test")
+    await service.setAccount(newAccount)
+
+    await viewModel.load(keepsBoardOnFailure: true)
+
+    #expect(previous.board.id == 2)
+    #expect(viewModel.account == newAccount)
+    #expect(viewModel.selectedBoardID == 1)
+    #expect(viewModel.selectedTicketKey == nil)
+    #expect(viewModel.queuePreviewScope(for: "To Do")?.account == newAccount)
+    await #expect(throws: JiraQueuePreviewError.scopeChanged) {
+      _ = try await viewModel.loadQueuePreview(previous)
+    }
+  }
+
   @Test("Assignee filters: me by email, a person, unassigned; columns stay put")
   func assigneeFilters() async {
     let viewModel = JiraSprintViewModel(
@@ -513,7 +553,7 @@ struct JiraSprintViewModelTests {
   }
 }
 
-private actor MockJiraSprintService: JiraTicketReading, JiraTicketSearching, JiraAuthenticating,
+private actor MockJiraSprintService: JiraTicketReading, JiraTicketSearching, JiraSprintTicketReading, JiraAuthenticating,
   JiraBoardBrowsing, JiraTicketTransitioning
 {
   private(set) var transitions: [String] = []
@@ -529,8 +569,10 @@ private actor MockJiraSprintService: JiraTicketReading, JiraTicketSearching, Jir
   private let tickets: [JiraTicketSnapshot]
   private var error: Error?
   private let detailed: JiraTicketSnapshot?
+  private var account = JiraAccount(site: "xfatech.atlassian.net", email: "Philippe@xfa.tech")
 
   func setError(_ value: Error?) { error = value }
+  func setAccount(_ value: JiraAccount) { account = value }
   private(set) var searchedJQL: [String] = []
 
   init(tickets: [JiraTicketSnapshot] = [], error: Error? = nil, detailed: JiraTicketSnapshot? = nil) {
@@ -569,6 +611,10 @@ private actor MockJiraSprintService: JiraTicketReading, JiraTicketSearching, Jir
     return tickets
   }
 
+  func sprintTickets(boardID: Int, sprintID: Int, jql: String, limit: Int) async throws -> [JiraTicketSnapshot] {
+    try await searchTickets(jql: jql, limit: limit)
+  }
+
   func ticket(key: String) async throws -> JiraTicketSnapshot {
     guard let detailed else { throw JiraTicketReaderError.invalidResponse }
     return detailed
@@ -581,7 +627,7 @@ private actor MockJiraSprintService: JiraTicketReading, JiraTicketSearching, Jir
 
   func currentAccount() async throws -> JiraAccount {
     if let error { throw error }
-    return JiraAccount(site: "xfatech.atlassian.net", email: "Philippe@xfa.tech")
+    return account
   }
 
   func boards() async throws -> [JiraBoard] {
