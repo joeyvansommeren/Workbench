@@ -87,10 +87,7 @@ struct SessionResultEvidence: Equatable, Identifiable {
       if checks.pending > 0 {
         return item(.unknown, "\(checks.pending) pending at the commit captured by the last source check.")
       }
-      if rollup.contains(where: { check in
-        check.ciStatus == .none && check.bucketKind != .skipping && check.statusKind != .skipping
-          && check.conclusionKind != .skipped && check.conclusionKind != .neutral
-      }) {
+      if rollup.contains(where: \.hasUnknownOutcome) {
         return item(.unknown, "GitHub returned an unverified check outcome.")
       }
       if checks.passed > 0 {

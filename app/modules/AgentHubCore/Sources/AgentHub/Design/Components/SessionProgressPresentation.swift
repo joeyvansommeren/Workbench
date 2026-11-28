@@ -139,11 +139,18 @@ struct SessionPullRequestPresentation: Equatable {
       return
     }
     let summary = GitHubCISummary(checks: checks)
+    let hasUnknownOutcome = checks.contains(where: \.hasUnknownOutcome)
     switch summary.overallStatus {
     case .failure: checksLabel = "CI failing"
     case .pending: checksLabel = "CI running"
-    case .success: checksLabel = "CI passed"
-    case .none: checksLabel = summary.total == 0 ? "No CI checks" : "CI skipped"
+    case .success, .none:
+      if hasUnknownOutcome {
+        checksLabel = "CI unavailable"
+      } else if summary.passed > 0 {
+        checksLabel = "CI passed"
+      } else {
+        checksLabel = summary.total == 0 ? "No CI checks" : "CI skipped"
+      }
     }
     offersMergeReview = destination != nil
       && request.stateKind == .open && !request.isDraft
@@ -151,7 +158,7 @@ struct SessionPullRequestPresentation: Equatable {
       && request.mergeabilityKind == .mergeable
       && request.reviewDecisionKind != .changesRequested
       && request.reviewDecisionKind != .reviewRequired
-      && summary.failed == 0 && summary.pending == 0
+      && summary.failed == 0 && summary.pending == 0 && !hasUnknownOutcome
   }
 
   private static func browserURL(for request: GitHubPullRequest) -> URL? {

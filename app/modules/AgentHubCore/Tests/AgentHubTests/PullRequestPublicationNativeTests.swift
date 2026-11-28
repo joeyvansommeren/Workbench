@@ -145,20 +145,24 @@ struct PullRequestPublicationNativeTests {
     let request = GitHubPublishedPullRequest(
       number: 4, url: url, head: "verified", branch: "feature", base: "main", baseOID: "base")
 
-    func snapshot(head: String?, state: GitHubPRObservationState = .ready) -> GitHubPRObservationSnapshot {
+    let passing = GitHubCheckRun(name: "Tests", status: "COMPLETED", conclusion: "SUCCESS")
+    func snapshot(
+      head: String?, rollup: [GitHubCheckRun]? = [], state: GitHubPRObservationState = .ready
+    ) -> GitHubPRObservationSnapshot {
       let observed = GitHubPullRequest(
         number: request.number, title: "Fixture", body: nil, state: "OPEN", url: url.absoluteString,
         headRefName: request.branch, headRefOid: head, baseRefName: request.base, author: nil,
         createdAt: nil, updatedAt: nil, isDraft: true, mergeable: nil, additions: 0,
-        deletions: 0, changedFiles: 0, reviewDecision: nil, statusCheckRollup: nil,
+        deletions: 0, changedFiles: 0, reviewDecision: nil, statusCheckRollup: rollup,
         labels: nil, reviewRequests: nil, comments: nil)
       return GitHubPRObservationSnapshot(
         target: .currentBranch(projectPath: "/fixture", branchName: request.branch), pullRequest: observed,
-        checks: [], state: state, lastRefreshedAt: Date(timeIntervalSince1970: 1))
+        checks: [passing], state: state, lastRefreshedAt: Date(timeIntervalSince1970: 1))
     }
 
-    let matching = snapshot(head: request.head)
+    let matching = snapshot(head: request.head, rollup: [passing])
     #expect(PullRequestReviewSheet.currentChecks(matching, for: request) == matching.ciSummary)
+    #expect(PullRequestReviewSheet.currentChecks(snapshot(head: request.head, rollup: nil), for: request) == nil)
     #expect(PullRequestReviewSheet.currentChecks(snapshot(head: "previous"), for: request) == nil)
     #expect(PullRequestReviewSheet.currentChecks(snapshot(head: nil), for: request) == nil)
     #expect(PullRequestReviewSheet.currentChecks(snapshot(head: request.head, state: .error("Offline")), for: request) == nil)

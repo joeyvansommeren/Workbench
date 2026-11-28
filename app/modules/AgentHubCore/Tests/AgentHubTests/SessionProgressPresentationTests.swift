@@ -188,12 +188,14 @@ struct SessionProgressPresentationTests {
   @Test("Cached, refreshing, and headless check results never suggest merge review")
   func uncertainChecks() throws {
     let passing = GitHubCheckRun(name: "Tests", status: "COMPLETED", conclusion: "SUCCESS")
+    let unknown = GitHubCheckRun(name: "Lint", status: "COMPLETED")
     let known = request(checks: [passing])
     let cases = [
       (snapshot(known, state: .error("offline")), "CI unavailable"),
       (snapshot(known, state: .refreshing), "Refreshing CI…"),
       (snapshot(request(head: nil, checks: [passing])), "CI unavailable"),
       (snapshot(request(checks: nil), checks: [passing]), "CI unavailable"),
+      (snapshot(request(checks: [passing, unknown])), "CI unavailable"),
     ]
     for (snapshot, checks) in cases {
       let status = try #require(projectedRequest(snapshot))

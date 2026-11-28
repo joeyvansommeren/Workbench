@@ -151,9 +151,10 @@ struct PullRequestReviewSheet: View {
   {
     guard let snapshot, snapshot.state == .ready, let observed = snapshot.pullRequest,
       observed.number == request.number, observed.url == request.url.absoluteString,
-      observed.headRefOid == request.head
+      observed.headRefOid == request.head, let rollup = observed.statusCheckRollup,
+      !rollup.contains(where: \.hasUnknownOutcome)
     else { return nil }
-    return snapshot.ciSummary
+    return GitHubCISummary(checks: rollup)
   }
 
   private func repositoryScope(

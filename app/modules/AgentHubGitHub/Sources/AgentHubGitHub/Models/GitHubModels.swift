@@ -546,6 +546,11 @@ public struct GitHubCheckRun: Identifiable, Equatable, Sendable, Decodable {
     }
   }
 
+  public var hasUnknownOutcome: Bool {
+    ciStatus == .none && bucketKind != .skipping && statusKind != .skipping
+      && conclusionKind != .skipped && conclusionKind != .neutral
+  }
+
   public var statusDisplayName: String {
     if let conclusionKind {
       return conclusionKind.displayName
