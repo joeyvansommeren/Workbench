@@ -284,7 +284,7 @@ struct SessionDetailView: View {
     navigationModel?.selectSession(item.id)
     switch request.action {
     case .openGitHubPanel:
-      stateModel.setSidePanelSegment(.gitHub, for: item.id)
+      stateModel.openEvidence(.gitHub, for: item.id)
       if !shellModel.sidePanelVisible { shellModel.toggleSidePanel() }
     case .fixCI:
       guard CIFailureFixAction.canFix(viewModel: viewModel) else { return }
@@ -374,7 +374,6 @@ private struct SessionDetailContent: View {
   @State private var threadSnapshot: OrchestratorThreadSnapshot?
   @State private var threadRefresh = UUID()
   @State private var threadRefreshFailed = false
-  @State private var showsOrchestratorEvidence = false
   @State private var sidePanelDiffModels = SidePanelDiffModelCache()
   @State private var showingNameSheet = false
   @State private var showingFilePicker = false
@@ -501,8 +500,7 @@ private struct SessionDetailContent: View {
   }
 
   private func openGitHubPanel() {
-    showsOrchestratorEvidence = true
-    stateModel.setSidePanelSegment(.gitHub, for: item.id)
+    stateModel.openEvidence(.gitHub, for: item.id)
     if !shellModel.sidePanelVisible { shellModel.toggleSidePanel() }
   }
 
@@ -637,9 +635,9 @@ private struct SessionDetailContent: View {
       guard providerKind == .claude, AppleShellLaunchFlag.isEnabled else { return }
       claudeTheme = await ClaudeTUIThemeReader().currentTheme()
     }
-    .task(id: threadRefresh) {
+    .task(id: threadRefresh) { [threadRefresh] in
       guard !item.isPending, let store = hubProvider?.metadataStore else { return }
-      await loadOrchestratorThreads(from: store)
+      await loadOrchestratorThreads(from: store, requestID: threadRefresh)
     }
     .sheet(isPresented: $showingNameSheet) {
       NameSessionSheet(
@@ -767,7 +765,7 @@ private struct SessionDetailContent: View {
   /// Edits and Plan open by themselves when the agent produces them (legacy
   /// rules, `SidePanelAutoOpenTracker`), showing the side panel if hidden.
   private func openAutoSidePanelIfNeeded() {
-    guard threadSnapshot == nil || showsOrchestratorEvidence,
+    guard threadSnapshot == nil || stateModel.showsOrchestratorEvidence(for: item.id),
       let candidate = autoOpenCandidate else { return }
     let shown = shellModel.sidePanelVisible ? segmentBinding.wrappedValue : nil
     guard let segment = stateModel.autoOpen.decide(candidate, shownSegment: shown) else { return }
@@ -775,18 +773,25 @@ private struct SessionDetailContent: View {
     if !shellModel.sidePanelVisible { shellModel.toggleSidePanel() }
   }
 
-  private func loadOrchestratorThreads(from store: any OrchestratorThreadSnapshotReading) async {
+  private func loadOrchestratorThreads(from store: any OrchestratorThreadSnapshotReading, requestID: UUID) async {
+    guard !Task.isCancelled, threadRefresh == requestID else { return }
     do {
       let provider: AgentProviderID = providerKind == .claude ? .claude : .codex
       let identity = try OrchestratorSessionIdentity(provider: provider, sessionID: session.id)
       let snapshot = try await store.orchestratorThreadSnapshot(for: identity)
-      guard !Task.isCancelled else { return }
+      guard !Task.isCancelled, threadRefresh == requestID else { return }
       threadSnapshot = snapshot
       threadRefreshFailed = false
     } catch {
-      guard !Task.isCancelled else { return }
+      guard !Task.isCancelled, threadRefresh == requestID else { return }
       threadRefreshFailed = true
     }
+  }
+
+  private var orchestratorEvidenceBinding: Binding<Bool> {
+    Binding(
+      get: { stateModel.showsOrchestratorEvidence(for: item.id) },
+      set: { stateModel.setShowsOrchestratorEvidence($0, for: item.id) })
   }
 
   private var sidePanelAvailability: SidePanelAvailability {
@@ -850,7 +855,7 @@ private struct SessionDetailContent: View {
         Group {
           if let threadSnapshot, let hubProvider {
             VStack(spacing: 0) {
-              Picker("Orchestrator side panel", selection: $showsOrchestratorEvidence) {
+              Picker("Orchestrator side panel", selection: orchestratorEvidenceBinding) {
                 Text("Threads").tag(false)
                 Text("Evidence").tag(true)
               }
@@ -858,7 +863,7 @@ private struct SessionDetailContent: View {
               .labelsHidden()
               .padding(DesignTokens.Spacing.sm)
               Divider()
-              if showsOrchestratorEvidence {
+              if orchestratorEvidenceBinding.wrappedValue {
                 panel
               } else {
                 OrchestratorThreadsPane(snapshot: threadSnapshot, agentHub: hubProvider,

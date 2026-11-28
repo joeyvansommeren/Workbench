@@ -48,7 +48,9 @@ struct OrchestratorThreadsPane: View {
       filters(presentation).padding(DesignTokens.Spacing.md)
       Divider()
       let groups = presentation.matching(filter, search: search)
-      if groups.isEmpty {
+      if presentation.groups.isEmpty {
+        ContentUnavailableView("No saved threads yet", systemImage: "bubble.left.and.bubble.right")
+      } else if groups.isEmpty {
         ContentUnavailableView("No matching threads", systemImage: "bubble.left.and.bubble.right")
       } else {
         ScrollView {
@@ -155,9 +157,11 @@ struct OrchestratorThreadsPane: View {
   }
 
   private func target(for thread: OrchestratorThread) -> OrchestratorThreadSessionTarget? {
-    OrchestratorThreadSessionTarget(binding: thread.session) { provider, id in
-      sessions(for: provider).findSession(byId: id)
-    }
+    OrchestratorThreadSessionTarget(binding: thread.session,
+      lookup: { provider, id in sessions(for: provider).findSession(byId: id) },
+      monitoredLookup: { provider, id in
+        sessions(for: provider).monitoredCLISessions.first { $0.id.utf8.elementsEqual(id.utf8) }
+      })
   }
 
   private func open(_ thread: OrchestratorThread) {

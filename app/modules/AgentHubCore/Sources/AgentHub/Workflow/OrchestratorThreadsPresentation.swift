@@ -32,13 +32,19 @@ struct OrchestratorThreadSessionTarget: Equatable {
   let provider: SessionProviderKind
   let session: CLISession
 
-  init?(binding: OrchestratorSessionIdentity?, lookup: (SessionProviderKind, String) -> CLISession?) {
-    guard let binding, let provider = Self.provider(for: binding.provider),
-      let session = lookup(provider, binding.sessionID),
-      session.id.utf8.elementsEqual(binding.sessionID.utf8)
-    else { return nil }
+  init?(binding: OrchestratorSessionIdentity?, lookup: (SessionProviderKind, String) -> CLISession?,
+    monitoredLookup: (SessionProviderKind, String) -> CLISession? = { _, _ in nil }
+  ) {
+    guard let binding, let provider = Self.provider(for: binding.provider) else { return nil }
+    let sessionID = binding.sessionID
+    if let discovered = lookup(provider, sessionID), discovered.id.utf8.elementsEqual(sessionID.utf8) {
+      session = discovered
+    } else if let monitored = monitoredLookup(provider, sessionID), monitored.id.utf8.elementsEqual(sessionID.utf8) {
+      session = monitored
+    } else {
+      return nil
+    }
     self.provider = provider
-    self.session = session
   }
 
   static func provider(for id: AgentProviderID) -> SessionProviderKind? {

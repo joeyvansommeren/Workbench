@@ -164,8 +164,13 @@ extension OrchestratorMetadataStoreTests {
     let binding = try OrchestratorSessionIdentity(provider: main.provider, sessionID: "main")
     try await metadata.createOrchestratorRun(run)
     try await metadata.recordOrchestratorThread(main)
-    try await metadata.bindOrchestratorThread(id: main.id, pendingLaunchID: main.pendingLaunchID, session: binding)
     #expect(try await metadata.orchestratorThreadSnapshot(for: binding) == nil)
+    try await metadata.bindOrchestratorThread(id: main.id, pendingLaunchID: main.pendingLaunchID, session: binding)
+    let emptySnapshot = try #require(try await metadata.orchestratorThreadSnapshot(for: binding))
+    #expect(emptySnapshot.items.map(\.id) == [request.itemID])
+    #expect(emptySnapshot.threads.isEmpty)
+    let emptyProjection = OrchestratorThreadsPresentation(snapshot: emptySnapshot) { _ in (false, nil) }
+    #expect(OrchestratorThreadFilter.allCases.allSatisfy { emptyProjection.count($0) == 0 })
 
     _ = try await OrchestratorAllocationCoordinator(metadata: metadata, workflows: workflows).allocate(request)
     let reviewer = try OrchestratorThread(id: UUID(), runID: run.id, itemID: request.itemID, role: .reviewer,
@@ -208,14 +213,19 @@ extension OrchestratorMetadataStoreTests {
   func threadOpenTargetRequiresExactProviderAndSession() throws {
     let codex = try OrchestratorSessionIdentity(provider: .codex, sessionID: "same-id")
     let found = CLISession(id: "same-id", projectPath: "/codex")
-    let target = OrchestratorThreadSessionTarget(binding: codex) { provider, id in
+    let target = OrchestratorThreadSessionTarget(binding: codex, lookup: { provider, id in
       provider == .codex && id == found.id ? found : nil
-    }
+    })
     #expect(target?.provider == .codex)
     #expect(target?.session == found)
     #expect(OrchestratorThreadSessionTarget(binding: codex, lookup: { _, _ in nil }) == nil)
     let otherID = CLISession(id: "other-id", projectPath: "/codex")
     #expect(OrchestratorThreadSessionTarget(binding: codex, lookup: { _, _ in otherID }) == nil)
+    let stillMonitored = OrchestratorThreadSessionTarget(binding: codex, lookup: { _, _ in otherID },
+      monitoredLookup: { provider, id in provider == .codex && id == found.id ? found : nil })
+    #expect(stillMonitored == target)
+    #expect(OrchestratorThreadSessionTarget(binding: codex, lookup: { _, _ in nil },
+      monitoredLookup: { _, _ in otherID }) == nil)
     let unknown = try OrchestratorSessionIdentity(provider: .init(rawValue: "future-provider"), sessionID: found.id)
     #expect(OrchestratorThreadSessionTarget(binding: unknown, lookup: { _, _ in found }) == nil)
   }

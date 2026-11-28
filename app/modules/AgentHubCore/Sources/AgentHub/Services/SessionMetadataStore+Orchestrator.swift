@@ -19,7 +19,6 @@ extension SessionMetadataStore: OrchestratorThreadSnapshotReading {
       else { return nil }
       let threads = try Self.orchestratorThreads(runID: run.id, in: db)
         .filter { $0.itemID != nil && $0.runID == run.id }
-      guard !threads.isEmpty else { return nil }
 
       let items = try Self.orchestratorItems(runID: run.id, in: db)
       let requests = try Data.fetchAll(db, sql: """
