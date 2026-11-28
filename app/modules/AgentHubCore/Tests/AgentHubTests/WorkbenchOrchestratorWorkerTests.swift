@@ -25,7 +25,7 @@ struct WorkbenchOrchestratorWorkerTests {
       authorizer: CancellingAuthorizer(throwsAfterCancellation: throwsAfterCancellation), providers: [driver])
     let launch = try makeLaunch(repositoryPath: "/not-a-real-repo", worktreePath: "/not-a-real-checkout")
     let observation = try await Task { try await worker.launch(launch) }.value
-    #expect(observation == .stopped)
+    #expect(observation == .notLaunched)
     #expect(await driver.starts.isEmpty)
   }
 

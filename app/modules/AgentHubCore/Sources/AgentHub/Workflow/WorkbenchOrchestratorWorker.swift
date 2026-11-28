@@ -94,7 +94,7 @@ public actor WorkbenchOrchestratorWorker: OrchestratorWorkerLaunching {
       }
       try Task.checkCancellation()
     } catch {
-      if Task.isCancelled || error is CancellationError { return .stopped }
+      if Task.isCancelled || error is CancellationError { return .notLaunched }
       // The provider has not been called. Correct the checkout or approval
       // instead of asking recovery to find a process that could not start.
       return .requiresAttention(.worktreeApprovalRequired)
