@@ -1,5 +1,6 @@
 import AgentHubCLIKit
 import AgentWorkflowCore
+import Darwin
 import Foundation
 import Testing
 
@@ -15,6 +16,7 @@ struct WorkbenchOrchestratorCheckoutPlannerTests {
     let freshTip = try fixture.commit("fresh tip")
     try fixture.command(["checkout", "main"])
     #expect(try fixture.command(["rev-parse", "HEAD"]) == fixture.base)
+    #expect(try fixture.command(["rev-parse", "--show-toplevel"]) == fixture.root.path)
     let planner = fixture.planner(base: freshTip, subdirectory: "apps/web")
     let result = try await planner.prepare(
       selection: fixture.selection(), snapshot: fixture.snapshot, existingAllocation: nil)
@@ -141,7 +143,10 @@ private struct CheckoutPlannerFixture {
   let itemID = UUID()
 
   init() throws {
-    directory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+    // Foundation can spell a Darwin temporary path without the /private prefix Git retains.
+    guard let temporary = realpath(NSTemporaryDirectory(), nil) else { throw CocoaError(.fileReadUnknown) }
+    defer { free(temporary) }
+    directory = URL(fileURLWithPath: String(cString: temporary))
       .appendingPathComponent(UUID().uuidString)
     root = directory.appendingPathComponent("checkout")
     let web = root.appendingPathComponent("apps/web")

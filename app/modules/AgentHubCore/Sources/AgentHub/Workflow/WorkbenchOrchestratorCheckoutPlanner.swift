@@ -1,5 +1,6 @@
 import AgentHubCLIKit
 import AgentWorkflowCore
+import Darwin
 import Foundation
 
 public struct OrchestratorCheckoutEvidence: Sendable {
@@ -65,7 +66,7 @@ public actor WorkbenchOrchestratorCheckoutPlanner: OrchestratorDispatchPreparing
     guard Self.isCanonicalDirectory(root) else { return .blocked(.repositoryUnverified) }
     let siblingDirectory = try await worktrees.worktreesDirectory(at: root)
     let inventory = try await worktrees.listWorktrees(at: root)
-    let rootParent = URL(fileURLWithPath: root).deletingLastPathComponent().path
+    let rootParent = (root as NSString).deletingLastPathComponent
     guard Self.samePath(siblingDirectory, rootParent),
       inventory.contains(where: { !$0.isWorktree && Self.samePath($0.path, root) }),
       try matchesCheckout(at: root, root: root, repository: root),
@@ -179,20 +180,21 @@ public actor WorkbenchOrchestratorCheckoutPlanner: OrchestratorDispatchPreparing
   }
 
   private func entryExists(_ path: String) throws -> Bool {
-    do {
-      _ = try FileManager.default.attributesOfItem(atPath: path)
-      return true
-    } catch let error as CocoaError where [.fileReadNoSuchFile, .fileNoSuchFile].contains(error.code) {
-      return (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) != nil
-    }
+    var info = stat()
+    if lstat(path, &info) == 0 { return true }
+    let failure = errno
+    if failure == ENOENT { return false }
+    throw POSIXError(POSIXErrorCode(rawValue: failure) ?? .EIO)
   }
 
   private static func isCanonicalDirectory(_ path: String) -> Bool {
-    guard path.hasPrefix("/"), !path.utf8.contains(0) else { return false }
-    let url = URL(fileURLWithPath: path)
-    var directory: ObjCBool = false
-    return samePath(url.standardizedFileURL.resolvingSymlinksInPath().path, path)
-      && FileManager.default.fileExists(atPath: path, isDirectory: &directory) && directory.boolValue
+    guard path.hasPrefix("/"), !path.utf8.contains(0),
+      let resolved = realpath(path, nil)
+    else { return false }
+    defer { free(resolved) }
+    var info = stat()
+    return samePath(String(cString: resolved), path)
+      && lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
   }
 
   private static func samePath(_ lhs: String, _ rhs: String) -> Bool {
