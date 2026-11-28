@@ -27,8 +27,12 @@ struct SessionResultSourceComparison: Equatable {
 }
 
 struct SessionResultSourceReview {
-  var baseline: SessionResultSourceBaseline?
+  let baseline: SessionResultSourceBaseline?
   private var viewed: [GitCommitDiffRange: Set<String>] = [:]
+
+  init(baseline: SessionResultSourceBaseline? = nil) {
+    self.baseline = baseline
+  }
 
   func isViewed(_ file: GitDiffFileEntry, in comparison: SessionResultSourceComparison) -> Bool {
     baseline == comparison.baseline && viewed[comparison.commits]?.contains(file.id) == true
