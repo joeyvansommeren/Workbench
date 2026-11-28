@@ -7,6 +7,7 @@ public struct JiraTicketSnapshot: Codable, Equatable, Sendable {
   public let summary: String
   public let issueType: String?
   public let status: String?
+  public let statusID: String?
   public let assignee: String?
   public let assigneeAccountId: String?
   public let assigneeEmail: String?
@@ -23,6 +24,7 @@ public struct JiraTicketSnapshot: Codable, Equatable, Sendable {
     issueID: String? = nil,
     issueType: String? = nil,
     status: String? = nil,
+    statusID: String? = nil,
     assignee: String? = nil,
     assigneeAccountId: String? = nil,
     assigneeEmail: String? = nil,
@@ -37,6 +39,7 @@ public struct JiraTicketSnapshot: Codable, Equatable, Sendable {
     self.summary = summary
     self.issueType = issueType
     self.status = status
+    self.statusID = statusID
     self.assignee = assignee
     self.assigneeAccountId = assigneeAccountId
     self.assigneeEmail = assigneeEmail

@@ -93,6 +93,7 @@ struct ACLITicketReaderTests {
       ])
     #expect(tickets.map(\.key) == ["XFA-1", "XFA-2"])
     #expect(tickets.map(\.issueID) == ["10001", nil])
+    #expect(tickets.map(\.statusID) == ["10015", nil])
     #expect(tickets[0].statusCategory == "indeterminate")
     #expect(tickets[0].priority == "High")
     #expect(tickets[0].assigneeAccountId == "a1")
@@ -106,7 +107,26 @@ struct ACLITicketReaderTests {
     let json = #"{"key":"XFA-1","summary":"First","fetchedAt":0}"#
     let ticket = try JSONDecoder().decode(JiraTicketSnapshot.self, from: Data(json.utf8))
     #expect(ticket.issueID == nil)
+    #expect(ticket.statusID == nil)
     #expect(ticket.key == "XFA-1")
+  }
+
+  @Test("Lists issues through the board-specific sprint endpoint", arguments: [false, true])
+  func readsBoardSprint(asEnvelope: Bool) async throws {
+    let json = asEnvelope ? "{\"issues\":\(Self.searchJSON)}" : Self.searchJSON
+    let runner = MockJiraCLICommandRunner(result: JiraCLICommandResult(
+      standardOutput: Data(json.utf8), standardError: Data(), exitCode: 0))
+    let reader = ACLITicketReader(runner: runner)
+
+    let tickets = try await reader.sprintTickets(boardID: 4, sprintID: 7,
+      jql: "assignee = currentUser() ORDER BY rank", limit: 51)
+
+    #expect(tickets.map(\.statusID) == ["10015", nil])
+    #expect(await runner.receivedArguments == [[
+      "jira", "sprint", "list-workitems", "--board", "4", "--sprint", "7", "--jql",
+      "assignee = currentUser() ORDER BY rank", "--json", "--paginate", "--limit", "51",
+      "--fields", "key,issuetype,summary,status,assignee,priority",
+    ]])
   }
 
   @Test("Transitions a ticket non-interactively")
@@ -198,7 +218,7 @@ struct ACLITicketReaderTests {
         "key": "XFA-1",
         "fields": {
           "summary": "First",
-          "status": { "name": "In Progress", "statusCategory": { "key": "indeterminate" } },
+          "status": { "id": "10015", "name": "In Progress", "statusCategory": { "key": "indeterminate" } },
           "priority": { "name": "High" },
           "assignee": { "accountId": "a1", "displayName": "Gijs", "emailAddress": "g@x.tech",
             "avatarUrls": { "48x48": "https://avatar/g.png" } }
