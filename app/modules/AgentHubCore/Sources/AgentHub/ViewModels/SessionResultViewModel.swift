@@ -18,6 +18,11 @@ final class SessionResultViewModel {
   private let opener: any ResultDestinationOpening
   private let recipeStore: (any ProjectLaunchRecipeStoreProtocol)?
 
+  var editorSaveError: String {
+    let ambiguity = ResultLaunchError.ambiguousFilePath.localizedDescription
+    return error == ambiguity ? ambiguity : "Could not save. Check the paths and try again."
+  }
+
   init(recipeStore: (any ProjectLaunchRecipeStoreProtocol)?,
     sourceService: any ResultSourceInspecting = ResultSourceService(),
     health: any ResultHealthChecking = ResultHealthService(),

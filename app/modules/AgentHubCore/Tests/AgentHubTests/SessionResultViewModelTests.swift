@@ -98,6 +98,7 @@ struct SessionResultViewModelTests {
       repositoryPath: "/tmp/main", destination: "http://localhost:3000/new")
     await store.setFailAtomicSave(true)
     #expect(!(await model.save(edited, recipe: newRecipe, library: library)))
+    #expect(model.editorSaveError == "Could not save. Check the paths and try again.")
     #expect(model.recipe == oldRecipe)
     #expect(library.records[original.id]?.summary == "Previous")
     #expect(await store.recipe == oldRecipe)
@@ -517,6 +518,7 @@ struct LaunchRecipeRecoveryTests {
     #expect(opener.urls.isEmpty)
     #expect(!(await model.save(result, recipe: recipe, library: library)))
     #expect(model.error == ResultLaunchError.ambiguousFilePath.localizedDescription)
+    #expect(model.editorSaveError == ResultLaunchError.ambiguousFilePath.localizedDescription)
 
     recipe.filePathBase = .worktreeRoot
     result.filePathBase = .recipeDirectory

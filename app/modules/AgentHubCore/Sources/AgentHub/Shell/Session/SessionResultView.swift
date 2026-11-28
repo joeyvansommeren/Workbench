@@ -117,7 +117,7 @@ struct SessionResultView: View {
     .sheet(isPresented: $editing) {
       SessionResultEditor(result: result ?? draft, recipe: model.recipe ?? model.suggestedRecipe,
         repositoryPath: model.source?.repositoryPath ?? session.projectPath) { definition, recipe in
-          await model.save(definition, recipe: recipe, library: library)
+          await model.save(definition, recipe: recipe, library: library) ? nil : model.editorSaveError
         }
     }
     .sheet(isPresented: $showingFinish) {
