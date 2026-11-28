@@ -626,6 +626,7 @@ public actor SessionFileWatcher {
     forTool toolName: String?,
     permissionMode: String?
   ) -> Bool {
+    if let toolName, SessionInteractiveInputTool.matches(toolName) { return false }
     switch permissionMode {
     case "auto", "bypassPermissions":
       return true

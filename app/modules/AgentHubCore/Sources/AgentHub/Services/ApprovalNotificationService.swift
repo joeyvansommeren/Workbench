@@ -106,7 +106,7 @@ public final class ApprovalNotificationService: ApprovalNotificationServiceProto
 
     let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 0.1, repeats: false)
     let request = UNNotificationRequest(
-      identifier: "approval-\(sessionId)",
+      identifier: "approval-\(sessionId)-\(UUID().uuidString)",
       content: content,
       trigger: trigger
     )

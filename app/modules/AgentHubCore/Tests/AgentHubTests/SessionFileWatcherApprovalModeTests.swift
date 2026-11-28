@@ -161,9 +161,17 @@ struct SessionFileWatcherApprovalModeTests {
     for request in observed {
       sidecar.subject.send(SidecarUpdate(sessionId: fixture.sessionId, info: request))
     }
-    try await states.wait(for: observed.count + 1)
+    let suppressed = SessionJSONLParser.PendingToolInfo(
+      toolName: "Bash", toolUseId: "bypassed", timestamp: now, input: nil, codeChangeInput: nil)
+    let question = SessionJSONLParser.PendingToolInfo(
+      toolName: "AskUserQuestion", toolUseId: "question", timestamp: now, input: nil, codeChangeInput: nil)
+    for request in [suppressed, question, question] {
+      sidecar.subject.send(SidecarUpdate(sessionId: fixture.sessionId, info: request,
+        permissionMode: "bypassPermissions"))
+    }
+    try await states.wait(for: observed.count + 4)
 
-    #expect(notifications.tools == ["Bash", "Bash", "Read", "Edit"])
+    #expect(notifications.tools == ["Bash", "Bash", "Read", "Edit", "AskUserQuestion"])
     await watcher.stopMonitoring(sessionId: fixture.sessionId)
   }
 
