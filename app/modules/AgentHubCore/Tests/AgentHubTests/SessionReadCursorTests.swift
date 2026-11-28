@@ -12,15 +12,42 @@ struct SessionReadCursorTests {
     let store = CursorFake()
     let model = SessionReadCursorModel(store: store)
     let first = Date(timeIntervalSince1970: 100)
-    #expect(!model.isUnread(provider: .claude, sessionID: "same", activity: first))
+    #expect(!model.isUnread(provider: .claude, sessionID: "same", discoveredActivity: first))
     await model.load()
-    #expect(model.isUnread(provider: .claude, sessionID: "same", activity: first))
+    #expect(model.isUnread(provider: .claude, sessionID: "same", discoveredActivity: first))
     await model.acknowledge(provider: .claude, sessionID: "same", activity: first)
-    #expect(!model.isUnread(provider: .claude, sessionID: "same", activity: first))
-    #expect(model.isUnread(provider: .codex, sessionID: "same", activity: first))
+    #expect(!model.isUnread(provider: .claude, sessionID: "same", discoveredActivity: first))
+    #expect(model.isUnread(provider: .codex, sessionID: "same", discoveredActivity: first))
     #expect(
-      model.isUnread(provider: .claude, sessionID: "same", activity: first.addingTimeInterval(1)))
-    #expect(!model.isUnread(provider: .claude, sessionID: "same", activity: nil))
+      model.isUnread(provider: .claude, sessionID: "same", discoveredActivity: first.addingTimeInterval(1)))
+    #expect(!model.isUnread(provider: .claude, sessionID: "same", discoveredActivity: nil))
+  }
+
+  @Test("Sidebar unread activity ignores unobserved snapshots and keeps discovery without a monitor")
+  func sidebarUnreadUsesObservedActivity() async {
+    let model = SessionReadCursorModel(store: CursorFake())
+    let seen = Date(timeIntervalSince1970: 10)
+    let recent = Date(timeIntervalSince1970: 20)
+    let placeholder = SessionMonitorState(lastActivityAt: recent)
+    let disconnected = SessionMonitorState(
+      lastActivityAt: recent, sessionStartedAt: seen, isSourceAvailable: false)
+    let observed = SessionMonitorState(lastActivityAt: recent, sessionStartedAt: seen)
+
+    await model.load()
+    await model.acknowledge(provider: .claude, sessionID: "same", activity: seen)
+    #expect(!model.isUnread(
+      provider: .claude, sessionID: "same", discoveredActivity: recent, monitorState: placeholder))
+    #expect(!model.isUnread(
+      provider: .claude, sessionID: "same", discoveredActivity: recent, monitorState: disconnected))
+    #expect(model.isUnread(provider: .claude, sessionID: "same", discoveredActivity: recent))
+    #expect(model.isUnread(
+      provider: .claude, sessionID: "same", discoveredActivity: seen, monitorState: observed))
+
+    await model.acknowledge(provider: .claude, sessionID: "same", activity: recent)
+    #expect(!model.isUnread(
+      provider: .claude, sessionID: "same", discoveredActivity: recent, monitorState: observed))
+    #expect(model.isUnread(
+      provider: .codex, sessionID: "same", discoveredActivity: recent, monitorState: observed))
   }
 
   @Test("A delayed load cannot acknowledge a session after visibility changes")
@@ -38,7 +65,7 @@ struct SessionReadCursorTests {
     await store.releaseLoad()
     await task.value
     #expect(await store.writes == [])
-    #expect(model.isUnread(provider: .claude, sessionID: "one", activity: cursor.activity))
+    #expect(model.isUnread(provider: .claude, sessionID: "one", discoveredActivity: cursor.activity))
   }
 
   @Test("Opening a session preserves its earlier read marker for the return summary")
@@ -111,7 +138,7 @@ struct SessionReadCursorTests {
   func failedLoad() async {
     let model = SessionReadCursorModel(store: FailedLoadStore())
     await model.load()
-    #expect(!model.isUnread(provider: .claude, sessionID: "one", activity: .now))
+    #expect(!model.isUnread(provider: .claude, sessionID: "one", discoveredActivity: .now))
   }
 
   @Test("A visible session retries a transient write without more activity")
