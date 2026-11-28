@@ -90,7 +90,7 @@ public final class DevServerManager {
 
   /// Internal overload that allows bypassing framework auto-detection (used for Storybook).
   func startServer(for key: String, projectPath: String, forceFramework: ProjectFramework?,
-    recipe: DetectedProject? = nil, worktreePath: String? = nil) async {
+    recipe: DetectedProject? = nil, worktreePath: String? = nil, releasedPort: Int? = nil) async {
     // Guard: already in an active state
     switch servers[key] {
     case .ready, .starting, .waitingForReady, .detecting, .stopping:
@@ -139,11 +139,16 @@ public final class DevServerManager {
     // preflight before this process has bound the port.
     let canOverridePort = detected.allowsPortInjection
       && (detected.arguments.last == "-p" || detected.arguments.last == "--port" || detected.framework == .staticHTML)
-    guard let port = Self.selectPreviewPort(
+    // A restart may reuse the port its own stopped server just released: the
+    // probe can still see that socket in TIME_WAIT.
+    let selectedPort = Self.selectPreviewPort(
       startingAt: detected.defaultPort,
       allowsAlternates: canOverridePort,
       claimed: occupiedPorts(excluding: key),
-      isAvailable: Self.isPortAvailable
+      isAvailable: { $0 == releasedPort || Self.isPortAvailable($0) }
+    )
+    guard let port = selectedPort ?? Self.fallbackPreviewPort(
+      defaultPort: detected.defaultPort, isRecipe: recipe != nil, canOverridePort: canOverridePort
     ) else {
       let reason = canOverridePort
         ? "No preview port is available near \(detected.defaultPort). Stop another preview and try again."
@@ -277,7 +282,7 @@ public final class DevServerManager {
     let recipe = DetectedProject(framework: .unknown, command: executable, arguments: arguments,
       defaultPort: port, readinessPatterns: [], allowsPortInjection: false)
     await startServer(for: key, projectPath: projectPath, forceFramework: nil, recipe: recipe,
-      worktreePath: identity.worktreePath)
+      worktreePath: identity.worktreePath, releasedPort: action == .restart ? port : nil)
   }
 
   /// Stops the server for a given key (session ID or project path).
@@ -545,6 +550,15 @@ public final class DevServerManager {
     guard (1...65535).contains(preferred) else { return nil }
     let last = allowsAlternates ? min(preferred + 100, 65535) : preferred
     return (preferred...last).first { !claimed.contains($0) && isAvailable($0) }
+  }
+
+  /// When no free port is found. A saved recipe pins its port, so it fails.
+  /// An auto-detected server whose port Workbench cannot inject keeps its own
+  /// default: a restart can race the old process, and servers such as Storybook
+  /// move to another port themselves and advertise it.
+  static func fallbackPreviewPort(defaultPort: Int, isRecipe: Bool, canOverridePort: Bool) -> Int? {
+    guard !isRecipe, !canOverridePort, (1...65535).contains(defaultPort) else { return nil }
+    return defaultPort
   }
 
   private func occupiedPorts(excluding key: String) -> Set<Int> {

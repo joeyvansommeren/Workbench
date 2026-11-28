@@ -171,6 +171,20 @@ struct DevServerManagerTests {
       claimed: [], isAvailable: available) == nil)
   }
 
+  @Test("Fixed-port auto-detected servers keep their default port; recipes and injectable servers fail")
+  func fixedPortFallback() {
+    #expect(DevServerManager.fallbackPreviewPort(defaultPort: 3000, isRecipe: false,
+      canOverridePort: false) == 3000)
+    #expect(DevServerManager.fallbackPreviewPort(defaultPort: 6006, isRecipe: false,
+      canOverridePort: false) == 6006)
+    #expect(DevServerManager.fallbackPreviewPort(defaultPort: 3000, isRecipe: true,
+      canOverridePort: false) == nil)
+    #expect(DevServerManager.fallbackPreviewPort(defaultPort: 5173, isRecipe: false,
+      canOverridePort: true) == nil)
+    #expect(DevServerManager.fallbackPreviewPort(defaultPort: 0, isRecipe: false,
+      canOverridePort: false) == nil)
+  }
+
   @Test("A saved preview cannot open or launch on a second checkout's claimed port")
   func recipeRefusesOtherCheckoutPort() async throws {
     let manager = DevServerManager()
