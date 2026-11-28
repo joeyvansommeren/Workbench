@@ -50,15 +50,17 @@ struct OrchestratorStateMachineTests {
       .retry(second, at: orchestrationStart, activeImplementations: 0), .skip,
       .confirmCompletion(attemptID: first.id, evidenceID: orchestrationID(88)),
       .skipAfterReview(attemptID: first.id),
+      .withdrawUnlaunchedAttempt(attemptID: first.id),
     ]
     let allowed: [OrchestratorQueueState: [Int: OrchestratorQueueState]] = [
       .queued: [0: .blocked, 2: .launching, 7: .cancelled, 10: .skipped],
       .blocked: [1: .queued, 7: .cancelled, 10: .skipped],
-      .launching: [3: .reconciling, 4: .running, 6: .failed, 7: .cancelling],
+      .launching: [3: .reconciling, 4: .running, 6: .failed, 7: .cancelling, 13: .queued],
       .reconciling: [4: .running, 6: .failed, 7: .cancelling],
       .running: [3: .reconciling, 5: .awaitingReview, 6: .failed, 7: .cancelling],
       .awaitingReview: [11: .completed, 12: .skipped],
-      .failed: [9: .launching], .cancelling: [4: .cancelling, 8: .cancelled], .cancelled: [9: .launching],
+      .failed: [9: .launching], .cancelling: [4: .cancelling, 8: .cancelled, 13: .cancelled],
+      .cancelled: [9: .launching],
     ]
     for state in OrchestratorQueueState.allCases {
       for (index, command) in commands.enumerated() {
@@ -79,6 +81,38 @@ struct OrchestratorStateMachineTests {
         }
       }
     }
+  }
+
+  @Test("An interrupted retry retains its predecessor and can use the original retry budget")
+  func withdrawRetryReservation() throws {
+    var run = try runningRun()
+    var item = try OrchestratorQueueItem(run: run, itemID: orchestrationID(101))
+    let first = try attempt(1, item: item)
+    try applyItem(
+      .beginDispatch(first, at: orchestrationStart, activeImplementations: 0), to: &item, run: run)
+    try applyItem(.confirmFailure(attemptID: first.id), to: &item, run: run)
+    let second = try attempt(2, item: item, predecessor: first.id)
+    try applyItem(
+      .retry(second, at: orchestrationStart, activeImplementations: 0), to: &item, run: run)
+    try applyRun(.pause, to: &run)
+    try applyItem(.withdrawUnlaunchedAttempt(attemptID: second.id), to: &item, run: run)
+    #expect(item.state == .queued)
+    #expect(item.retryCount == 0)
+    #expect(item.attempt == first)
+    #expect(item.attempts == [first, second])
+
+    try applyRun(.confirmPaused, to: &run)
+    try applyRun(.resumeAfterReconciliation, to: &run)
+    #expect(throws: OrchestratorTransitionError.invalidRetryLineage) {
+      try applyItem(
+        .retry(second, at: orchestrationStart, activeImplementations: 0), to: &item, run: run)
+    }
+    let third = try attempt(3, item: item, predecessor: first.id)
+    try applyItem(
+      .retry(third, at: orchestrationStart, activeImplementations: 0), to: &item, run: run)
+    #expect(item.state == .launching)
+    #expect(item.retryCount == 1)
+    #expect(item.attempt == third)
   }
 
   @Test("Run control transition table rejects every undefined pair without mutation")

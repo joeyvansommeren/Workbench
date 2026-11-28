@@ -135,11 +135,11 @@ extension SessionMetadataStore: OrchestratorMetadataStoring {
       guard try !Self.isOrchestratorEventReplay(event, id: event.id, in: db) else {
         return .duplicate
       }
-      let priorAttemptID = item.attempt?.id
+      let priorAttemptID = item.attempts.last?.id
       let result = try OrchestratorStateMachine.apply(event, to: &item, run: run)
       guard result == .applied else { return result }
 
-      if let attempt = item.attempt, attempt.id != priorAttemptID {
+      if let attempt = item.attempts.last, attempt.id != priorAttemptID {
         let initialOperationID = item.attempts.first?.operationID ?? attempt.operationID
         guard let operation = try Self.orchestratorOperation(initialOperationID, in: db),
           operation.allocated,
@@ -186,6 +186,11 @@ extension SessionMetadataStore: OrchestratorMetadataStoring {
       {
         var thread = try Self.orchestratorThread(attempt.id, in: db)
         try thread.bind(pendingLaunchID: pendingLaunchID, session: session)
+        try Self.updateOrchestratorThread(thread, in: db)
+      }
+      if case .withdrawUnlaunchedAttempt(let attemptID) = event.command {
+        var thread = try Self.orchestratorThread(attemptID, in: db)
+        try thread.close(.cancelled)
         try Self.updateOrchestratorThread(thread, in: db)
       }
       try db.execute(

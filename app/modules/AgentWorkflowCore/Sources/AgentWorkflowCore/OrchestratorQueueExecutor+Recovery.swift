@@ -12,7 +12,9 @@ extension OrchestratorQueueExecutor {
       let observation = await observe(attempt, item: item, cancelling: item.state == .cancelling)
       let latest = try await self.item(runID: runID, itemID: item.id)
       let matched = try await record(observation, for: latest, attempt: attempt)
-      if !matched || (item.state == .cancelling && observation != .stopped) { resolved = false }
+      if !matched || (item.state == .cancelling && observation != .stopped && observation != .notLaunched) {
+        resolved = false
+      }
     }
     return resolved
   }
@@ -36,11 +38,11 @@ extension OrchestratorQueueExecutor {
   }
 
   func confirmPauseWhenIdle(runID: UUID) async throws {
-    let current = try await run(runID)
-    if current.state == .pausing,
-      try await !metadata.orchestratorItems(runID: runID).contains(where: { $0.state.holdsDispatchSlot })
-    {
-      try await apply(.confirmPaused, to: current)
+    try await applyLatestRunChange(runID) { current in
+      guard current.state == .pausing,
+        try await !metadata.orchestratorItems(runID: runID).contains(where: { $0.state.holdsDispatchSlot })
+      else { return nil }
+      return .confirmPaused
     }
   }
 
@@ -68,8 +70,14 @@ extension OrchestratorQueueExecutor {
         try await apply(.confirmFailure(attemptID: attempt.id), to: item)
       }
       return true
+    case .notLaunched:
+      guard [.launching, .cancelling].contains(item.state), item.session == nil else { return false }
+      try await apply(.withdrawUnlaunchedAttempt(attemptID: attempt.id), to: item)
+      return true
     case .requiresAttention(let reason):
-      if item.state == .launching { try await apply(.confirmFailure(attemptID: attempt.id), to: item) }
+      if [.launching, .cancelling].contains(item.state), item.session == nil {
+        try await apply(.withdrawUnlaunchedAttempt(attemptID: attempt.id), to: item)
+      }
       try await requireAttention(reason, runID: item.runID)
       return false
     case .uncertain:

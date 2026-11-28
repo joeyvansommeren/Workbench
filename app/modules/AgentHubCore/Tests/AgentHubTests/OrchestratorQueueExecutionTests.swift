@@ -354,6 +354,142 @@ extension OrchestratorQueueExecutionTests {
 }
 
 extension OrchestratorQueueExecutionTests {
+  @Test("Pause or Stop before launch withdraws the reservation", arguments: [false, true])
+  func controlsAfterDispatchReservation(stopping: Bool) async throws {
+    let fixture = try DispatchFixture()
+    defer { fixture.cleanUp() }
+    let run = try fixture.makeRun(issueIDs: ["first"])
+    try await fixture.metadata.createOrchestratorRun(run)
+    let gate = FixtureAwaitGate()
+    let executor = fixture.executor(metadata: GatedDispatchMetadata(
+      store: fixture.metadata, afterReservation: gate))
+    try await executor.start(runID: run.id)
+
+    let dispatch = Task { try await executor.executeNext(runID: run.id) }
+    await gate.waitForArrival()
+    let reservation: OrchestratorDispatchAttempt
+    do {
+      let current = try await fixture.item(run.id, run.selection[0].id)
+      #expect(current.state == .launching)
+      reservation = try #require(current.attempt)
+      if stopping {
+        try await executor.stop(runID: run.id)
+      } else {
+        try await executor.pause(runID: run.id)
+      }
+    } catch {
+      await gate.open()
+      throw error
+    }
+    await gate.open()
+
+    #expect(try await dispatch.value == .suspended(.runNotRunning))
+    let withdrawn = try await fixture.item(run.id, run.selection[0].id)
+    #expect(withdrawn.state == (stopping ? .cancelled : .queued))
+    #expect(withdrawn.attempt == nil)
+    #expect(withdrawn.attempts == [reservation])
+    #expect(withdrawn.retryCount == 0)
+    let threads = try await fixture.metadata.orchestratorThreads(runID: run.id)
+    #expect(threads.first { $0.id == reservation.id }?.closeReason == .cancelled)
+    #expect(await fixture.workers.launches.isEmpty)
+    #expect(await fixture.workers.cancelledAttempts.isEmpty)
+    #expect(try await fixture.metadata.orchestratorRun(id: run.id)?.state == (stopping ? .stopped : .paused))
+
+    guard !stopping else { return }
+    try await executor.resume(runID: run.id)
+    _ = try await executor.executeNext(runID: run.id)
+    let running = try await fixture.item(run.id, withdrawn.id)
+    let replacement = try #require(running.attempt)
+    #expect(running.state == .running)
+    #expect(running.retryCount == 0)
+    #expect(replacement.ticketRunID == reservation.ticketRunID)
+    #expect(replacement.branchRunID == reservation.branchRunID)
+    #expect(replacement.operationID != reservation.operationID)
+    #expect(await fixture.workers.launches == [replacement.id])
+    #expect(await fixture.workers.redispatchedAfterWithdrawal)
+  }
+
+  @Test("Pause retries a competing attention update without losing the launched worker")
+  func pauseRetriesRunRevision() async throws {
+    let fixture = try DispatchFixture()
+    defer { fixture.cleanUp() }
+    let run = try fixture.makeRun(issueIDs: ["first"])
+    try await fixture.metadata.createOrchestratorRun(run)
+    let gate = FixtureAwaitGate()
+    let executor = fixture.executor(metadata: GatedDispatchMetadata(
+      store: fixture.metadata, beforePause: gate))
+    try await executor.start(runID: run.id)
+    _ = try await executor.executeNext(runID: run.id)
+    let active = try await fixture.item(run.id, run.selection[0].id)
+
+    let pause = Task { try await executor.pause(runID: run.id) }
+    await gate.waitForArrival()
+    do {
+      let current = try #require(try await fixture.metadata.orchestratorRun(id: run.id))
+      _ = try await fixture.metadata.applyOrchestratorEvent(.init(
+        id: UUID(), runID: run.id, expectedRevision: current.revision,
+        command: .requireAttention(.sourceUnavailable)))
+    } catch {
+      await gate.open()
+      throw error
+    }
+    await gate.open()
+
+    try await pause.value
+    let paused = try #require(try await fixture.metadata.orchestratorRun(id: run.id))
+    #expect(paused.state == .pausing)
+    #expect(paused.attention == .sourceUnavailable)
+    #expect(try await fixture.item(run.id, active.id) == active)
+  }
+
+  @Test("A pre-provider approval denial leaves the item queued and suspends dispatch")
+  func deniedLaunchLeavesItemQueued() async throws {
+    let fixture = try DispatchFixture()
+    defer { fixture.cleanUp() }
+    let run = try fixture.makeRun(issueIDs: ["first"])
+    try await fixture.metadata.createOrchestratorRun(run)
+    let executor = fixture.executor()
+    await fixture.workers.setLaunchObservation(.requiresAttention(.worktreeApprovalRequired))
+    try await executor.start(runID: run.id)
+
+    #expect(try await executor.executeNext(runID: run.id) == .suspended(.runNeedsAttention))
+    let item = try await fixture.item(run.id, run.selection[0].id)
+    #expect(item.state == .queued)
+    #expect(item.attempt == nil)
+    #expect(item.retryCount == 0)
+    #expect(try await fixture.metadata.orchestratorRun(id: run.id)?.attention == .worktreeApprovalRequired)
+
+    await fixture.workers.setLaunchObservation(nil)
+    try await executor.resume(runID: run.id)
+    _ = try await executor.executeNext(runID: run.id)
+    #expect(try await fixture.item(run.id, item.id).state == .running)
+    #expect(await fixture.workers.redispatchedAfterWithdrawal)
+  }
+
+  @Test("A cancelled dispatch still withdraws its saved reservation")
+  func cancelledDispatchWithdrawsReservation() async throws {
+    let fixture = try DispatchFixture()
+    defer { fixture.cleanUp() }
+    let run = try fixture.makeRun(issueIDs: ["first"])
+    try await fixture.metadata.createOrchestratorRun(run)
+    let gate = FixtureAwaitGate()
+    let executor = fixture.executor(metadata: GatedDispatchMetadata(
+      store: fixture.metadata, afterReservation: gate))
+    try await executor.start(runID: run.id)
+
+    let dispatch = Task { try await executor.executeNext(runID: run.id) }
+    await gate.waitForArrival()
+    dispatch.cancel()
+    await gate.open()
+    _ = await dispatch.result
+
+    let item = try await fixture.item(run.id, run.selection[0].id)
+    #expect(item.state == .queued)
+    #expect(item.attempt == nil)
+    #expect(item.attempts.count == 1)
+    #expect(await fixture.workers.launches.isEmpty)
+  }
+
   @Test("Wake during the final source read prevents an operation from reaching the launcher")
   func wakeWhileVerifyingSource() async throws {
     let fixture = try DispatchFixture()
@@ -476,7 +612,7 @@ private struct DispatchFixture {
     try? FileManager.default.removeItem(at: directory)
   }
 
-  func executor(metadata: SessionMetadataStore? = nil) -> OrchestratorQueueExecutor {
+  func executor(metadata: (any OrchestratorMetadataStoring)? = nil) -> OrchestratorQueueExecutor {
     OrchestratorQueueExecutor(metadata: metadata ?? self.metadata, workflows: workflows,
       source: source, planner: planner, workers: workers, clock: clock)
   }
@@ -587,14 +723,16 @@ private actor FixtureDispatchWorkers: OrchestratorWorkerLaunching {
   private(set) var launches: [UUID] = []
   private(set) var cancelledAttempts: [UUID] = []
   private(set) var attemptWasSavedBeforeLaunch = false
-  private var launchUncertain = false
+  private(set) var redispatchedAfterWithdrawal = false
+  private var launchObservation: OrchestratorWorkerObservation?
   private var observation: OrchestratorWorkerObservation = .uncertain
   private var cancellation: OrchestratorWorkerObservation = .stopped
   private var observationGate: FixtureAwaitGate?
   private var handoffGate: FixtureAwaitGate?
 
   init(metadata: SessionMetadataStore) { self.metadata = metadata }
-  func setLaunchUncertain() { launchUncertain = true }
+  func setLaunchUncertain() { launchObservation = .uncertain }
+  func setLaunchObservation(_ observation: OrchestratorWorkerObservation?) { launchObservation = observation }
   func holdObservation(at gate: FixtureAwaitGate) { observationGate = gate }
   func holdHandoff(at gate: FixtureAwaitGate) { handoffGate = gate }
   func setObservation(_ observation: OrchestratorWorkerObservation) { self.observation = observation }
@@ -604,8 +742,9 @@ private actor FixtureDispatchWorkers: OrchestratorWorkerLaunching {
     let attempt = launch.attempt
     let persisted = try await metadata.orchestratorItems(runID: attempt.runID).first { $0.id == attempt.itemID }
     attemptWasSavedBeforeLaunch = persisted?.attempt == attempt && persisted?.state == .launching
+    redispatchedAfterWithdrawal = launch.isRedispatchAfterWithdrawal
     launches.append(attempt.id)
-    if launchUncertain { return .uncertain }
+    if let launchObservation { return launchObservation }
     return .running(.init(pendingLaunchID: attempt.pendingLaunchID,
       session: try .init(provider: attempt.provider, sessionID: attempt.id.uuidString)))
   }
@@ -629,6 +768,75 @@ private actor FixtureDispatchWorkers: OrchestratorWorkerLaunching {
   {
     await handoffGate?.arrive()
     return launches.contains(attempt.id)
+  }
+}
+
+private struct GatedDispatchMetadata: OrchestratorMetadataStoring {
+  let store: SessionMetadataStore
+  var afterReservation: FixtureAwaitGate?
+  var beforePause: FixtureAwaitGate?
+
+  func createOrchestratorRun(_ run: OrchestratorRun) async throws {
+    try await store.createOrchestratorRun(run)
+  }
+
+  func orchestratorRuns() async throws -> [OrchestratorRun] { try await store.orchestratorRuns() }
+
+  func recordOrchestratorThread(_ thread: OrchestratorThread) async throws {
+    try await store.recordOrchestratorThread(thread)
+  }
+
+  func orchestratorThreads(runID: UUID) async throws -> [OrchestratorThread] {
+    try await store.orchestratorThreads(runID: runID)
+  }
+
+  func bindOrchestratorThread(id: UUID, pendingLaunchID: UUID, session: OrchestratorSessionIdentity)
+    async throws
+  {
+    try await store.bindOrchestratorThread(id: id, pendingLaunchID: pendingLaunchID, session: session)
+  }
+
+  func closeOrchestratorThread(id: UUID, reason: OrchestratorThreadCloseReason) async throws {
+    try await store.closeOrchestratorThread(id: id, reason: reason)
+  }
+
+  func orchestratorRun(id: UUID) async throws -> OrchestratorRun? {
+    try await store.orchestratorRun(id: id)
+  }
+
+  func orchestratorItems(runID: UUID) async throws -> [OrchestratorQueueItem] {
+    try await store.orchestratorItems(runID: runID)
+  }
+
+  func applyOrchestratorEvent(_ event: OrchestratorRunEvent) async throws -> OrchestratorTransitionResult {
+    if case .pause = event.command { await beforePause?.arrive() }
+    return try await store.applyOrchestratorEvent(event)
+  }
+
+  func applyOrchestratorEvent(_ event: OrchestratorItemEvent) async throws -> OrchestratorTransitionResult {
+    let result = try await store.applyOrchestratorEvent(event)
+    if case .beginDispatch = event.command { await afterReservation?.arrive() }
+    return result
+  }
+
+  func reserveWorkflowAllocation(_ request: WorkflowAllocationRequest) async throws {
+    try await store.reserveWorkflowAllocation(request)
+  }
+
+  func pendingWorkflowAllocations(runID: UUID?) async throws -> [PendingWorkflowAllocation] {
+    try await store.pendingWorkflowAllocations(runID: runID)
+  }
+
+  func acknowledgedWorkflowAllocation(runID: UUID, itemID: UUID) async throws -> WorkflowAllocationRequest? {
+    try await store.acknowledgedWorkflowAllocation(runID: runID, itemID: itemID)
+  }
+
+  func completeWorkflowAllocation(_ receipt: WorkflowAllocationReceipt) async throws {
+    try await store.completeWorkflowAllocation(receipt)
+  }
+
+  func rejectWorkflowAllocation(_ request: WorkflowAllocationRequest) async throws {
+    try await store.rejectWorkflowAllocation(request)
   }
 }
 

@@ -80,8 +80,9 @@ public actor OrchestratorQueueExecutor: OrchestratorQueueExecuting {
   /// finish reconciling or hand off before the run can become paused.
   public func pause(runID: UUID) async throws {
     revokeAdmission(runID)
-    let run = try await run(runID)
-    if run.state == .running { try await apply(.pause, to: run) }
+    try await applyLatestRunChange(runID) { run in
+      run.state == .running ? .pause : nil
+    }
     try await confirmPauseWhenIdle(runID: runID)
   }
 
@@ -192,7 +193,10 @@ public actor OrchestratorQueueExecutor: OrchestratorQueueExecuting {
     async throws -> OrchestratorDispatchOutcome
   {
     for item in items where item.state == .queued || item.state == .blocked {
-      if let outcome = try await dispatch(item, in: run, retry: false) { return outcome }
+      // A Pause may have withdrawn a confirmed-safe retry before launch.
+      if let outcome = try await dispatch(item, in: run, retry: item.attempt != nil) {
+        return outcome
+      }
     }
     return .noEligibleWork
   }
@@ -222,9 +226,11 @@ public actor OrchestratorQueueExecutor: OrchestratorQueueExecuting {
 
   func requireAttention(_ reason: OrchestratorRunAttention, runID: UUID) async throws {
     revokeAdmission(runID)
-    let current = try await run(runID)
-    if ![.stopped, .completed].contains(current.state), current.attention != reason {
-      try await apply(.requireAttention(reason), to: current)
+    try await applyLatestRunChange(runID) { current in
+      guard ![.stopped, .completed].contains(current.state), current.attention != reason else {
+        return nil
+      }
+      return .requireAttention(reason)
     }
   }
 
@@ -239,6 +245,22 @@ public actor OrchestratorQueueExecutor: OrchestratorQueueExecuting {
   func apply(_ command: OrchestratorRunCommand, to run: OrchestratorRun) async throws {
     _ = try await metadata.applyOrchestratorEvent(.init(
       id: UUID(), runID: run.id, expectedRevision: run.revision, command: command))
+  }
+
+  func applyLatestRunChange(
+    _ runID: UUID, command: (OrchestratorRun) async throws -> OrchestratorRunCommand?
+  ) async throws {
+    for _ in 0..<3 {
+      let current = try await run(runID)
+      guard let change = try await command(current) else { return }
+      do {
+        try await apply(change, to: current)
+        return
+      } catch OrchestratorTransitionError.staleRevision {
+        // Re-evaluate the requested change against the competing control update.
+      }
+    }
+    throw OrchestratorTransitionError.staleRevision
   }
 
   func apply(_ command: OrchestratorItemCommand, to item: OrchestratorQueueItem,
@@ -271,7 +293,8 @@ public actor OrchestratorQueueExecutor: OrchestratorQueueExecuting {
     while requestedStopDrains.remove(runID) != nil {
       drainingStops.insert(runID)
       defer { drainingStops.remove(runID) }
-      try await drainStopIfRequested(runID: runID)
+      // The operator's Stop owns this cleanup even if the interrupted tick was cancelled.
+      try await Task { try await drainStopIfRequested(runID: runID) }.value
     }
     return try result.get()
   }

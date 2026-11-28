@@ -23,7 +23,7 @@ extension OrchestratorQueueExecutor {
     let decision = dispatchDecision(current, items: items)
     guard decision == .allowed else { return .suspended(decision) }
 
-    var item = try await refreshEligibility(original, preparation: preparation, retry: retry)
+    var item = try await refreshEligibility(original, preparation: preparation)
     let allocation: WorkflowAllocationRequest
     do {
       allocation = try await ensureAllocation(for: item, run: current, preparation: preparation)
@@ -47,7 +47,7 @@ extension OrchestratorQueueExecutor {
     guard hasAdmission(run.id) else { return .suspended(.runNeedsAttention) }
 
     let attempt = try OrchestratorDispatchAttempt(
-      id: UUID(), operationID: retry ? UUID() : allocation.operationID,
+      id: UUID(), operationID: item.attempts.isEmpty ? allocation.operationID : UUID(),
       runID: item.runID, itemID: item.id, predecessorID: retry ? item.attempt?.id : nil,
       pendingLaunchID: UUID(), provider: allocation.implementerProvider,
       ticketRunID: allocation.ticketRunID, branchRunID: allocation.branchRunID,
@@ -62,10 +62,12 @@ extension OrchestratorQueueExecutor {
     } catch OrchestratorTransitionError.workRemains {
       try await requireAttention(.reconciliationRequired, runID: current.id)
       return .suspended(.runNeedsAttention)
+    } catch OrchestratorTransitionError.dispatchDenied(let decision) {
+      return .suspended(decision)
     }
-    try await launch(
-      .init(attempt: attempt, plan: preparation.plan, snapshot: preparation.snapshot))
-    return .attempted(itemID: item.id, attemptID: attempt.id)
+    return try await launch(
+      .init(attempt: attempt, plan: preparation.plan, snapshot: preparation.snapshot,
+        isRedispatchAfterWithdrawal: item.hasWithdrawnReservation))
   }
 
   private func prepare(_ item: OrchestratorQueueItem, selected: OrchestratorSelectedIssue,
@@ -94,12 +96,12 @@ extension OrchestratorQueueExecutor {
     }
   }
 
-  private func refreshEligibility(_ original: OrchestratorQueueItem, preparation: Preparation,
-    retry: Bool) async throws -> OrchestratorQueueItem
+  private func refreshEligibility(_ original: OrchestratorQueueItem, preparation: Preparation)
+    async throws -> OrchestratorQueueItem
   {
     var item = try await self.item(runID: original.runID, itemID: original.id)
     guard item.revision == original.revision else { throw OrchestratorTransitionError.staleRevision }
-    if item.state == .blocked, !retry {
+    if item.state == .blocked {
       try await apply(.queueAfterVerification, to: item)
       item = try await self.item(runID: item.runID, itemID: item.id)
     }
@@ -176,16 +178,19 @@ extension OrchestratorQueueExecutor {
     if item.state == .queued { try await apply(.block(reason: reason.message), to: item) }
   }
 
-  private func launch(_ launch: OrchestratorWorkerLaunch) async throws {
+  private func launch(_ launch: OrchestratorWorkerLaunch) async throws -> OrchestratorDispatchOutcome {
     let attempt = launch.attempt
-    let current = try await run(attempt.runID)
+    guard !Task.isCancelled else { return try await withdrawUnlaunchedReservation(attempt) }
+    let current: OrchestratorRun
+    do {
+      current = try await run(attempt.runID)
+    } catch is CancellationError {
+      return try await withdrawUnlaunchedReservation(attempt)
+    }
     guard current.state == .running, current.attention == nil,
       hasAdmission(attempt.runID), !Task.isCancelled
     else {
-      // The adapter was not called for this attempt, so there is no live worker.
-      let currentItem = try await item(runID: attempt.runID, itemID: attempt.itemID)
-      try await record(.stopped, for: currentItem, attempt: attempt)
-      return
+      return try await withdrawUnlaunchedReservation(attempt)
     }
     let observation: OrchestratorWorkerObservation
     do {
@@ -193,8 +198,24 @@ extension OrchestratorQueueExecutor {
     } catch {
       observation = .uncertain
     }
+    if observation == .notLaunched { return try await withdrawUnlaunchedReservation(attempt) }
     let currentItem = try await item(runID: attempt.runID, itemID: attempt.itemID)
     try await record(observation, for: currentItem, attempt: attempt)
+    if case .requiresAttention = observation { return .suspended(.runNeedsAttention) }
+    return .attempted(itemID: attempt.itemID, attemptID: attempt.id)
+  }
+
+  private func withdrawUnlaunchedReservation(_ attempt: OrchestratorDispatchAttempt)
+    async throws -> OrchestratorDispatchOutcome
+  {
+    // The reservation must be released even if the dispatch task was cancelled.
+    try await Task {
+      let currentItem = try await item(runID: attempt.runID, itemID: attempt.itemID)
+      try await apply(.withdrawUnlaunchedAttempt(attemptID: attempt.id), to: currentItem)
+      let current = try await run(attempt.runID)
+      return OrchestratorDispatchOutcome.suspended(
+        current.state == .running ? .runNeedsAttention : .runNotRunning)
+    }.value
   }
 
   private static func matches(_ plan: OrchestratorWorktreePlan,

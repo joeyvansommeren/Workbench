@@ -36,6 +36,8 @@ public enum OrchestratorItemCommand: Codable, Equatable, Sendable {
   case queueAfterVerification
   /// This transition records intent only. The runtime must verify eligibility and reserve a claim.
   case beginDispatch(OrchestratorDispatchAttempt, at: Date, activeImplementations: Int)
+  /// The executor has positive evidence that this reservation never reached the provider.
+  case withdrawUnlaunchedAttempt(attemptID: UUID)
   case requireReconciliation(attemptID: UUID)
   // Optional only so old saved events can decode. New confirmations must supply it.
   case confirmLaunch(attemptID: UUID, pendingLaunchID: UUID?, session: OrchestratorSessionIdentity)
@@ -203,6 +205,8 @@ public enum OrchestratorStateMachine {
       try beginDispatch(attempt, at: date, active: active, item: &item, run: run)
     case .retry(let attempt, let date, let active):
       try beginRetry(attempt, at: date, active: active, item: &item, run: run)
+    case .withdrawUnlaunchedAttempt(let attemptID):
+      try withdrawUnlaunchedAttempt(attemptID, item: &item, run: run)
     case .requestCancellation:
       try requestCancellation(item: &item)
     default:
@@ -276,6 +280,7 @@ public enum OrchestratorStateMachine {
     guard attempt.predecessorID == nil else {
       throw OrchestratorTransitionError.invalidRetryLineage
     }
+    try validateFreshAttempt(attempt, item: item)
     try validateDispatch(run: run, date: date, active: active)
     try validateLaunchContext(attempt, item: item, run: run)
     item.attempts.append(attempt)
@@ -286,7 +291,10 @@ public enum OrchestratorStateMachine {
     _ attempt: OrchestratorDispatchAttempt, at date: Date, active: Int,
     item: inout OrchestratorQueueItem, run: OrchestratorRun
   ) throws {
-    guard [.failed, .cancelled].contains(item.state), let previous = item.attempt else {
+    guard [.failed, .cancelled].contains(item.state)
+      || (item.state == .queued && item.hasWithdrawnReservation),
+      let previous = item.attempt
+    else {
       throw OrchestratorTransitionError.invalidItemTransition
     }
     try validateAttempt(attempt, item: item)
@@ -294,12 +302,9 @@ public enum OrchestratorStateMachine {
       throw OrchestratorTransitionError.wrongProvider
     }
     guard attempt.predecessorID == previous.id,
-      attempt.ticketRunID == previous.ticketRunID, attempt.branchRunID == previous.branchRunID,
-      !item.attempts.contains(where: {
-        $0.id == attempt.id || $0.operationID == attempt.operationID
-          || $0.pendingLaunchID == attempt.pendingLaunchID
-      })
+      attempt.ticketRunID == previous.ticketRunID, attempt.branchRunID == previous.branchRunID
     else { throw OrchestratorTransitionError.invalidRetryLineage }
+    try validateFreshAttempt(attempt, item: item)
     guard item.retryCount < run.policy.maximumRetries else {
       throw OrchestratorTransitionError.retryLimitReached
     }
@@ -310,6 +315,24 @@ public enum OrchestratorStateMachine {
     item.session = nil
     item.blockedReason = nil
     item.state = .launching
+  }
+
+  private static func withdrawUnlaunchedAttempt(
+    _ attemptID: UUID, item: inout OrchestratorQueueItem, run: OrchestratorRun
+  ) throws {
+    try validateCurrentAttempt(attemptID, item: item)
+    guard [.launching, .cancelling].contains(item.state),
+      item.session == nil, let attempt = item.attempt
+    else {
+      throw OrchestratorTransitionError.invalidItemTransition
+    }
+    if attempt.predecessorID != nil {
+      guard item.retryCount > 0 else { throw OrchestratorTransitionError.invalidRetryLineage }
+      item.retryCount -= 1
+    }
+    item.withdrawnAttemptIDs = (item.withdrawnAttemptIDs ?? []) + [attemptID]
+    let cancelling = item.state == .cancelling || [.stopping, .stopped].contains(run.state)
+    item.state = cancelling ? .cancelled : .queued
   }
 
   private static func confirmLaunch(
@@ -377,6 +400,15 @@ public enum OrchestratorStateMachine {
   ) throws {
     guard attempt.runID == item.runID else { throw OrchestratorTransitionError.wrongRun }
     guard attempt.itemID == item.id else { throw OrchestratorTransitionError.wrongItem }
+  }
+
+  private static func validateFreshAttempt(
+    _ attempt: OrchestratorDispatchAttempt, item: OrchestratorQueueItem
+  ) throws {
+    guard !item.attempts.contains(where: {
+      $0.id == attempt.id || $0.operationID == attempt.operationID
+        || $0.pendingLaunchID == attempt.pendingLaunchID
+    }) else { throw OrchestratorTransitionError.invalidRetryLineage }
   }
 
   private static func validateCurrentAttempt(_ id: UUID, item: OrchestratorQueueItem) throws {
