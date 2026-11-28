@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 
@@ -58,11 +59,11 @@ struct DevServerManagerTests {
   }
 
   @Test("Sanitizes malformed agent localhost URL before connecting")
-  func sanitizesMalformedAgentLocalhostURLBeforeConnecting() {
+  func sanitizesMalformedAgentLocalhostURLBeforeConnecting() async {
     let key = "test-\(UUID().uuidString)"
     let malformedURL = URL(string: "http://localhost:3000/**.")!
 
-    DevServerManager.shared.connectToExistingServer(for: key, url: malformedURL)
+    await DevServerManager.shared.connectToExistingServer(for: key, url: malformedURL)
     defer { DevServerManager.shared.stopServer(for: key) }
 
     let state: DevServerState = DevServerManager.shared.state(for: key)
@@ -75,9 +76,9 @@ struct DevServerManagerTests {
   }
 
   @Test("Failing a server leaves the failed state visible and clears external tracking")
-  func failingServerLeavesFailedStateVisible() {
+  func failingServerLeavesFailedStateVisible() async {
     let key = "test-\(UUID().uuidString)"
-    DevServerManager.shared.connectToExistingServer(for: key, url: URL(string: "http://localhost:3000")!)
+    await DevServerManager.shared.connectToExistingServer(for: key, url: URL(string: "http://localhost:3000")!)
 
     DevServerManager.shared.failServer(for: key, error: "Connection refused")
     defer { DevServerManager.shared.stopServer(for: key) }
@@ -93,7 +94,7 @@ struct DevServerManagerTests {
   }
 
   @Test("Storybook server uses compound key with :storybook suffix")
-  func storybookServerUsesCompoundKey() {
+  func storybookServerUsesCompoundKey() async {
     let sessionId = "test-\(UUID().uuidString)"
     let storybookKey = "\(sessionId):storybook"
 
@@ -101,7 +102,7 @@ struct DevServerManagerTests {
     #expect(initialStorybookState == .idle)
 
     let url = URL(string: "http://localhost:6006")!
-    DevServerManager.shared.connectToExistingServer(for: storybookKey, url: url)
+    await DevServerManager.shared.connectToExistingServer(for: storybookKey, url: url)
     defer { DevServerManager.shared.stopServer(for: storybookKey) }
 
     guard case .ready(let readyURL) = DevServerManager.shared.storybookState(for: sessionId) else {
@@ -143,7 +144,7 @@ struct DevServerManagerTests {
     let key = "test-\(UUID()):result"
     let url = URL(string: "http://localhost:3000")!
     let manager = DevServerManager.shared
-    manager.connectToExistingServer(for: key, url: url)
+    await manager.connectToExistingServer(for: key, url: url)
     defer { manager.stopServer(for: key) }
     for restart in [false, true] {
       do {
@@ -187,9 +188,9 @@ struct DevServerManagerTests {
 
   @Test("A saved preview cannot open or launch on a second checkout's claimed port")
   func recipeRefusesOtherCheckoutPort() async throws {
-    let manager = DevServerManager(portIsAvailable: { _ in false })
+    let manager = DevServerManager(portIsAvailable: { _ in false }, listenerInspector: ListenerInspectorStub())
     let url = try #require(URL(string: "http://localhost:3000"))
-    manager.connectToExistingServer(for: "worktree-a", url: url, projectPath: "/tmp/preview-a")
+    await manager.connectToExistingServer(for: "worktree-a", url: url, projectPath: "/tmp/preview-a")
     let other = ResultServerRecipeIdentity(projectPath: "/tmp/preview-b", executable: "npm",
       arguments: ["run", "dev"], port: 3000)
     #expect(throws: ResultRecipeError.self) {
@@ -213,26 +214,27 @@ struct DevServerManagerTests {
   }
 
   @Test("Connecting the same port from another checkout shows a collision")
-  func attachingPortKeepsOriginalCheckout() throws {
-    let manager = DevServerManager(portIsAvailable: { _ in false })
+  func attachingPortKeepsOriginalCheckout() async throws {
+    let manager = DevServerManager(portIsAvailable: { _ in false }, listenerInspector: ListenerInspectorStub())
     let url = try #require(URL(string: "http://localhost:3000"))
-    manager.connectToExistingServer(for: "first", url: url, projectPath: "/tmp/preview-a")
-    manager.connectToExistingServer(for: "other", url: url, projectPath: "/tmp/preview-b")
+    await manager.connectToExistingServer(for: "first", url: url, projectPath: "/tmp/preview-a")
+    await manager.connectToExistingServer(for: "other", url: url, projectPath: "/tmp/preview-b")
     #expect(manager.state(for: "other") == .failed(error: ResultRecipeError.portInUse(3000).localizedDescription))
     #expect(manager.state(for: "first") == .ready(url: url))
-    manager.connectToExistingServer(for: "shared", url: url, projectPath: "/tmp/preview-a")
+    await manager.connectToExistingServer(for: "shared", url: url, projectPath: "/tmp/preview-a")
     #expect(manager.state(for: "shared") == .ready(url: url))
   }
 
   @Test("A released external claim cannot return without an explicit attachment")
-  func releasedExternalPortIsReusable() throws {
+  func releasedExternalPortIsReusable() async throws {
     let port = 3000
     var portIsAvailable = false
-    let manager = DevServerManager(portIsAvailable: { _ in portIsAvailable })
+    let manager = DevServerManager(portIsAvailable: { _ in portIsAvailable },
+      listenerInspector: ListenerInspectorStub())
     let url = try #require(URL(string: "http://localhost:\(port)"))
     let firstPath = "/tmp/preview-a"
     let secondPath = "/tmp/preview-b"
-    manager.connectToExistingServer(for: "first", url: url, projectPath: firstPath)
+    await manager.connectToExistingServer(for: "first", url: url, projectPath: firstPath)
 
     #expect(throws: ResultRecipeError.self) {
       try manager.validatePreviewPort(port, for: "second", worktreePath: secondPath)
@@ -245,22 +247,22 @@ struct DevServerManagerTests {
 
     // A new listener must not restore the old checkout's claim.
     portIsAvailable = false
-    manager.connectToExistingServer(for: "second", url: url, projectPath: secondPath)
+    await manager.connectToExistingServer(for: "second", url: url, projectPath: secondPath)
     #expect(manager.state(for: "second") == .ready(url: url))
     #expect(throws: ResultRecipeError.self) {
       try manager.validatePreviewPort(port, for: "first", worktreePath: firstPath)
     }
 
     manager.stopServer(for: "second")
-    manager.connectToExistingServer(for: "first", url: url, projectPath: firstPath)
+    await manager.connectToExistingServer(for: "first", url: url, projectPath: firstPath)
     #expect(throws: ResultRecipeError.self) {
       try manager.validatePreviewPort(port, for: "second", worktreePath: secondPath)
     }
   }
 
   @Test("Preview sessions at a worktree root and its launch subdirectory share a port claim")
-  func checkoutClaimUsesGitRoot() throws {
-    let manager = DevServerManager(portIsAvailable: { _ in false })
+  func checkoutClaimUsesGitRoot() async throws {
+    let manager = DevServerManager(portIsAvailable: { _ in false }, listenerInspector: ListenerInspectorStub())
     let url = try #require(URL(string: "http://localhost:3000"))
     let root = try makeProjectFixture(packageJSON: "{}")
     defer { try? FileManager.default.removeItem(at: root) }
@@ -268,9 +270,148 @@ struct DevServerManagerTests {
     try FileManager.default.createDirectory(at: web, withIntermediateDirectories: true)
     try "gitdir: /tmp/fixture-worktree".write(to: root.appendingPathComponent(".git"),
       atomically: true, encoding: .utf8)
-    manager.connectToExistingServer(for: "web", url: url, projectPath: web.path)
-    manager.connectToExistingServer(for: "root", url: url, projectPath: root.path)
+    await manager.connectToExistingServer(for: "web", url: url, projectPath: web.path)
+    await manager.connectToExistingServer(for: "root", url: url, projectPath: root.path)
     #expect(manager.state(for: "root") == .ready(url: url))
+  }
+
+  @Test("A verified new listener can take over a port that was never observed free")
+  func externalListenerCanBeReplacedWithoutFreePort() async throws {
+    let inspector = ListenerInspectorStub()
+    let manager = DevServerManager(portIsAvailable: { _ in false }, listenerInspector: inspector)
+    let url = try #require(URL(string: "http://localhost:3000"))
+    let original = listener(pid: 100, socket: 123)
+    inspector.observed = original
+    await manager.connectToExistingServer(for: "first", url: url, projectPath: "/tmp/preview-a")
+
+    inspector.exited.insert(original.owner.pid)
+    inspector.observed = listener(pid: 200, socket: 456, workingDirectory: "/tmp/preview-b")
+    await manager.connectToExistingServer(for: "second", url: url, projectPath: "/tmp/preview-b")
+
+    #expect(manager.state(for: "first") == .failed(
+      error: "The agent’s preview server is no longer listening on port 3000."))
+    #expect(!manager.isExternalServer(for: "first"))
+    #expect(manager.state(for: "second") == .ready(url: url))
+    #expect(throws: ResultRecipeError.self) {
+      try manager.validatePreviewPort(3000, for: "first", worktreePath: "/tmp/preview-a")
+    }
+  }
+
+  @Test("Unknown, still running, or inherited listener observations preserve a busy claim")
+  func busyClaimPersistsUnlessReplacementIsProven() async throws {
+    let inspector = ListenerInspectorStub()
+    let manager = DevServerManager(portIsAvailable: { _ in false }, listenerInspector: inspector)
+    let url = try #require(URL(string: "http://localhost:3000"))
+    let original = listener(pid: 100, socket: 123)
+    let collision = DevServerState.failed(error: ResultRecipeError.portInUse(3000).localizedDescription)
+    inspector.observed = original
+    await manager.connectToExistingServer(for: "first", url: url, projectPath: "/tmp/preview-a")
+
+    inspector.observed = listener(pid: 200, socket: 456, workingDirectory: "/tmp/preview-b")
+    await manager.connectToExistingServer(for: "second", url: url, projectPath: "/tmp/preview-b")
+    #expect(manager.state(for: "second") == collision)
+
+    inspector.exited.insert(original.owner.pid)
+    inspector.observed = nil
+    await manager.connectToExistingServer(for: "second", url: url, projectPath: "/tmp/preview-b")
+    #expect(manager.state(for: "second") == collision)
+
+    inspector.observed = listener(pid: 200, socket: 123, workingDirectory: "/tmp/preview-b")
+    await manager.connectToExistingServer(for: "second", url: url, projectPath: "/tmp/preview-b")
+    #expect(manager.state(for: "second") == collision)
+    #expect(manager.state(for: "first") == .ready(url: url))
+  }
+
+  @Test("A replacement must belong to the requested checkout and address family")
+  func takeoverRequiresMatchingWorktreeAndAddress() async throws {
+    let inspector = ListenerInspectorStub()
+    let manager = DevServerManager(portIsAvailable: { _ in false }, listenerInspector: inspector)
+    let url = try #require(URL(string: "http://127.0.0.1:3000"))
+    let original = listener(pid: 100, socket: 123)
+    let collision = DevServerState.failed(error: ResultRecipeError.portInUse(3000).localizedDescription)
+    inspector.observed = original
+    await manager.connectToExistingServer(for: "first", url: url, projectPath: "/tmp/preview-a")
+    inspector.exited.insert(original.owner.pid)
+
+    inspector.observed = listener(pid: 200, socket: 456, workingDirectory: "/tmp/preview-b-sibling")
+    await manager.connectToExistingServer(for: "second", url: url, projectPath: "/tmp/preview-b")
+    #expect(manager.state(for: "second") == collision)
+
+    inspector.observed = listener(pid: 200, socket: 456, acceptsIPv4: false, workingDirectory: "/tmp/preview-b")
+    await manager.connectToExistingServer(for: "second", url: url, projectPath: "/tmp/preview-b")
+    #expect(manager.state(for: "second") == collision)
+    #expect(manager.state(for: "first") == .ready(url: url))
+  }
+
+  @Test("An attachment stopped while listener inspection is pending cannot reclaim the port")
+  func stoppedAttachmentDiscardsListenerObservation() async throws {
+    let inspector = ListenerInspectorStub()
+    let manager = DevServerManager(portIsAvailable: { _ in false }, listenerInspector: inspector)
+    let url = try #require(URL(string: "http://localhost:3000"))
+    let started = AsyncTestCompletion()
+    inspector.onSuspension = { started.signal() }
+
+    let attachment = Task {
+      await manager.connectToExistingServer(for: "first", url: url, projectPath: "/tmp/preview-a")
+    }
+    try await started.wait()
+    manager.stopServer(for: "first")
+    inspector.pending?.resume(returning: listener(pid: 100, socket: 123))
+    await attachment.value
+
+    #expect(manager.state(for: "first") == .idle)
+    #expect(!manager.isExternalServer(for: "first"))
+    try manager.validatePreviewPort(3000, for: "second", worktreePath: "/tmp/preview-b")
+  }
+
+  @Test("Listener fields isolate loopback sockets and reject multiple owners")
+  func listenerParserRejectsAmbiguousOwners() throws {
+    let first = "p100\0\nf9\0n127.0.0.1:3000\0\nf11\0n[::1]:3000\0\n"
+    let unrelated = "p200\0\nf16\0n192.168.1.3:3000\0\n"
+    let second = "p300\0\nf7\0n*:3000\0\n"
+    let listener = try #require(DarwinPreviewListenerInspector.loopbackListener(in: first + unrelated, port: 3000))
+    #expect(listener.pid == 100)
+    #expect(listener.descriptors == [9, 11])
+    #expect(listener.acceptsIPv4)
+    #expect(DarwinPreviewListenerInspector.loopbackListener(in: first + second, port: 3000) == nil)
+    let ipv6Wildcard = "p300\0\nf7\0tIPv6\0n*:3000\0\n"
+    #expect(DarwinPreviewListenerInspector.loopbackListener(in: ipv6Wildcard, port: 3000)?.acceptsIPv4 == false)
+  }
+
+  @Test("Darwin inspects the identity of a real loopback listener")
+  func identifiesNativeLoopbackListener() async throws {
+    let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+    try #require(descriptor >= 0)
+    defer { close(descriptor) }
+
+    var address = sockaddr_in()
+    var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+    address.sin_len = UInt8(length)
+    address.sin_family = sa_family_t(AF_INET)
+    address.sin_addr.s_addr = inet_addr("127.0.0.1")
+    let boundPortStatus = withUnsafeMutablePointer(to: &address) { pointer in
+      pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { socketAddress -> Int32 in
+        guard bind(descriptor, socketAddress, length) == 0 else { return -1 }
+        return getsockname(descriptor, socketAddress, &length)
+      }
+    }
+    try #require(boundPortStatus == 0)
+    try #require(listen(descriptor, 1) == 0)
+
+    let inspector = DarwinPreviewListenerInspector()
+    let snapshot = await inspector.listener(on: Int(UInt16(bigEndian: address.sin_port)))
+    let listener = try #require(snapshot)
+    #expect(listener.owner.pid == getpid())
+    #expect(listener.socketsByDescriptor[descriptor] != nil)
+    #expect(listener.acceptsIPv4)
+    #expect(listener.workingDirectory != nil)
+    #expect(inspector.isCurrent(listener))
+  }
+
+  private func listener(pid: Int32, socket: UInt64, acceptsIPv4: Bool = true,
+    workingDirectory: String? = nil) -> PreviewListenerIdentity {
+    PreviewListenerIdentity(owner: ProcessTree.Identity(pid: pid, startSeconds: 1, startMicroseconds: 2),
+      socketsByDescriptor: [7: socket], acceptsIPv4: acceptsIPv4, workingDirectory: workingDirectory)
   }
 
   private func makeProjectFixture(packageJSON: String) throws -> URL {
@@ -283,5 +424,29 @@ struct DevServerManagerTests {
       encoding: .utf8
     )
     return rootURL
+  }
+}
+
+@MainActor
+private final class ListenerInspectorStub: PreviewListenerInspecting {
+  var observed: PreviewListenerIdentity?
+  var exited: Set<Int32> = []
+  var onSuspension: (() -> Void)?
+  var pending: CheckedContinuation<PreviewListenerIdentity?, Never>?
+
+  func listener(on port: Int) async -> PreviewListenerIdentity? {
+    guard let onSuspension else { return observed }
+    return await withCheckedContinuation { continuation in
+      pending = continuation
+      onSuspension()
+    }
+  }
+
+  func hasExited(_ owner: ProcessTree.Identity) -> Bool {
+    exited.contains(owner.pid)
+  }
+
+  func isCurrent(_ listener: PreviewListenerIdentity) -> Bool {
+    !hasExited(listener.owner)
   }
 }

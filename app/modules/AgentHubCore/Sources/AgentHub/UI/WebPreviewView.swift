@@ -1056,7 +1056,7 @@ public struct WebPreviewView: View {
     hasLoadedExternalContent = false
     launchOptionsStatusOverride = nil
     await applyResolution(WebPreviewExternalRecovery.initial(projectPath: projectPath).resolution)
-    DevServerManager.shared.connectToExistingServer(for: serverKey, url: url, projectPath: projectPath)
+    await DevServerManager.shared.connectToExistingServer(for: serverKey, url: url, projectPath: projectPath)
   }
 
   // MARK: - Launch Options Actions
@@ -1099,6 +1099,7 @@ public struct WebPreviewView: View {
         if Task.isCancelled { return }
         if await probe.isReachable(url) {
           if Task.isCancelled { return }
+          askAgentReprobeTask = nil
           AppLogger.devServer.info(
             "[WebPreview] Session \(self.session.id): ask-agent reprobe succeeded on attempt \(attempt + 1)"
           )
