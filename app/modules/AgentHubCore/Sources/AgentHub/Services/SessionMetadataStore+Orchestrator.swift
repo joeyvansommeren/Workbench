@@ -115,6 +115,7 @@ extension SessionMetadataStore: OrchestratorMetadataStoring {
         try Self.checkExistingProviders(run: run, providers: providers, in: db)
       }
       let result = try OrchestratorStateMachine.apply(event, to: &run, items: items)
+      guard result == .applied else { return result }
       try db.execute(
         sql: "UPDATE orchestrator_runs SET payload = ? WHERE id = ?",
         arguments: [try JSONEncoder().encode(run), run.id.uuidString])

@@ -143,21 +143,17 @@ public actor OrchestratorQueueExecutor: OrchestratorQueueExecuting {
         try await requireAttention(.reconciliationRequired, runID: runID)
         throw OrchestratorExecutionError.unresolvedWork
       }
-      var verified = try await run(runID)
+      let verified = try await run(runID)
       guard admissionEpoch[runID] == epoch, [.running, .paused].contains(verified.state) else {
         throw OrchestratorTransitionError.invalidRunTransition
       }
-      if verified.attention != nil {
-        try await apply(.clearAttention, to: verified)
-        verified = try await run(runID)
-      }
-      if verified.state == .paused {
-        do {
-          try await apply(.resumeAfterReconciliation, to: verified)
-        } catch OrchestratorTransitionError.workRemains {
-          try await requireAttention(.reconciliationRequired, runID: runID)
-          throw OrchestratorExecutionError.unresolvedWork
-        }
+      do {
+        // A journal row can appear while worker ownership is being verified.
+        // Use the same durable checkpoint when the run is already running.
+        try await apply(.resumeAfterReconciliation, to: verified)
+      } catch OrchestratorTransitionError.workRemains {
+        try await requireAttention(.reconciliationRequired, runID: runID)
+        throw OrchestratorExecutionError.unresolvedWork
       }
       if try await run(runID).state == .running, admissionEpoch[runID] == epoch {
         admittedRuns.insert(runID)

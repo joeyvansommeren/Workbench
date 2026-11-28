@@ -103,9 +103,11 @@ struct OrchestratorQueueExecutionTests {
     let reopenedQueue = await reopened.dbQueue
     defer { try? reopenedQueue.close() }
     let restarted = fixture.executor(metadata: reopened)
+    let beforeResume = try #require(try await reopened.orchestratorRun(id: run.id))
     #expect(try await restarted.executeNext(runID: run.id) == .suspended(.runNeedsAttention))
     #expect(await fixture.workers.launches.isEmpty)
     try await restarted.resume(runID: run.id)
+    #expect(try await reopened.orchestratorRun(id: run.id) == beforeResume)
     _ = try await restarted.executeNext(runID: run.id)
     #expect(await fixture.workers.launches.count == 1)
   }
@@ -196,6 +198,54 @@ struct OrchestratorQueueExecutionTests {
 }
 
 extension OrchestratorQueueExecutionTests {
+  @Test("Resuming a saved running queue rechecks the journal after observing the worker",
+    arguments: [true, false])
+  func journalAppearsWhileResumingRunningQueue(hasAttention: Bool) async throws {
+    let fixture = try DispatchFixture()
+    defer { fixture.cleanUp() }
+    let run = try fixture.makeRun(issueIDs: ["active", "corrupted"])
+    try await fixture.metadata.createOrchestratorRun(run)
+    let executor = fixture.executor()
+    try await executor.start(runID: run.id)
+    _ = try await executor.executeNext(runID: run.id)
+    let active = try await fixture.item(run.id, run.selection[0].id)
+    let attemptID = try #require(active.attempt?.id)
+    if hasAttention {
+      let current = try #require(try await fixture.metadata.orchestratorRun(id: run.id))
+      _ = try await fixture.metadata.applyOrchestratorEvent(.init(
+        id: UUID(), runID: run.id, expectedRevision: current.revision,
+        command: .requireAttention(.sourceUnavailable)))
+    }
+    let beforeResume = try #require(try await fixture.metadata.orchestratorRun(id: run.id))
+    let gate = FixtureAwaitGate()
+    await fixture.workers.setObservation(.running(try fixture.binding(for: active)))
+    await fixture.workers.holdObservation(at: gate)
+    let reopened = try SessionMetadataStore(path: fixture.metadataPath)
+    let reopenedQueue = await reopened.dbQueue
+    defer { try? reopenedQueue.close() }
+    let restarted = fixture.executor(metadata: reopened)
+
+    let resume = Task { try await restarted.resume(runID: run.id) }
+    await gate.waitForArrival()
+    do {
+      _ = try await fixture.reserveUnreadableAllocation(
+        run: run, selected: run.selection[1], payloadRunID: UUID())
+    } catch {
+      await gate.open()
+      throw error
+    }
+    await gate.open()
+
+    await #expect(throws: OrchestratorExecutionError.unresolvedWork) { try await resume.value }
+    let current = try #require(try await reopened.orchestratorRun(id: run.id))
+    #expect(current.state == .running)
+    #expect(current.attention == .reconciliationRequired)
+    #expect(current.revision == beforeResume.revision + 1)
+    #expect(try await reopened.orchestratorItems(runID: run.id).map(\.state) == [.running, .queued])
+    #expect(try await restarted.executeNext(runID: run.id) == .suspended(.runNeedsAttention))
+    #expect(await fixture.workers.launches == [attemptID])
+  }
+
   @Test("A pending journal row introduced during dispatch prevents attempt creation")
   func journalAppearsWhileVerifyingSource() async throws {
     let fixture = try DispatchFixture()
