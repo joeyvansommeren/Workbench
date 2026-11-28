@@ -186,7 +186,7 @@ struct ChatTranscriptLoaderTests {
       reader: reader,
       onDismiss: {}
     ))
-    let window = NSWindow(
+    let window = BackgroundTestWindow(
       contentRect: NSRect(x: 0, y: 0, width: 700, height: 500),
       styleMask: [.titled], backing: .buffered, defer: false
     )
