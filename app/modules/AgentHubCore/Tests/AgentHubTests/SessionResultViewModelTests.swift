@@ -573,6 +573,62 @@ struct LaunchRecipeRecoveryTests {
     #expect(model.error == nil)
   }
 
+  @Test(arguments: [false, true], [false, true])
+  func ambiguousResultPathCannotBeSaved(
+    isAlternative: Bool, hasSavedRecipe: Bool
+  ) async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let working = root.appendingPathComponent("web")
+    try FileManager.default.createDirectory(at: working, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let rootFile = root.appendingPathComponent("result.html")
+    try Data().write(to: rootFile)
+    try Data().write(to: working.appendingPathComponent("result.html"))
+
+    let store = ResultTestStore()
+    let library = SessionResultLibrary(store: store)
+    let recipe = ProjectLaunchRecipe(repositoryPath: "/tmp/main", workingSubdirectory: "web")
+    if hasSavedRecipe { await store.saveProjectLaunchRecipe(recipe) }
+    let newRecipe = hasSavedRecipe ? nil : recipe
+    let opener = ResultTestOpener()
+    let model = SessionResultViewModel(recipeStore: store, sourceService: ResultTestSource(identity: "source"),
+      opener: opener)
+    var result = SessionResult(provider: .codex, sessionID: "s", projectPath: root.path)
+    result.filePathBase = nil
+    result.destination = "result.html"
+    if isAlternative {
+      result.kind = .prototype
+      result.destination = "https://example.com/result"
+      result.alternatives = [SessionResultAlternative(name: "Version A", destination: "result.html")]
+    }
+
+    #expect(!(await model.save(result, recipe: newRecipe, library: library)))
+    #expect(model.editorSaveError == ResultLaunchError.ambiguousFilePath.localizedDescription)
+    #expect(library.records[result.id] == nil)
+    #expect(await store.results.isEmpty)
+
+    result.filePathBase = .worktreeRoot
+    #expect(await model.save(result, recipe: newRecipe, library: library))
+    let saved = try #require(library.records[result.id])
+    await model.open(result: saved, destination: saved.alternatives.first?.destination)
+    #expect(opener.urls.map(\.path) == [rootFile.resolvingSymlinksInPath().path])
+    #expect(model.error == nil)
+  }
+
+  @Test func relativeNativeResultCanBeSavedBeforeTheBuildExists() async {
+    let store = ResultTestStore()
+    let library = SessionResultLibrary(store: store)
+    let model = SessionResultViewModel(recipeStore: store, sourceService: ResultTestSource(identity: "source"))
+    let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+    var result = SessionResult(provider: .codex, sessionID: "s", projectPath: path)
+    result.kind = .native
+    result.destination = "build/Example.app"
+    result.filePathBase = nil
+
+    #expect(await model.save(result, recipe: nil, library: library))
+    #expect(library.records[result.id]?.destination == "build/Example.app")
+  }
+
   @Test func failedRecipeLoadClearsCachedRecipeAndDoesNotLaunch() async {
     let store = ResultTestStore()
     await store.saveProjectLaunchRecipe(ProjectLaunchRecipe(repositoryPath: "/tmp/main", executable: "bun",

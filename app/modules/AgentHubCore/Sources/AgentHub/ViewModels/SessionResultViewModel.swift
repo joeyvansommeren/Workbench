@@ -76,27 +76,38 @@ final class SessionResultViewModel {
     invalidateSource()
     let generation = observationGeneration
     let inspected = await sourceService.inspect(projectPath: definition.projectPath)
-    guard generation == observationGeneration else {
-      error = "The source changed while saving. Refresh the evidence and try again."
-      return false
-    }
-    source = inspected
-    var result = definition
-    result.revise(sourceIdentity: source?.identity)
     do {
       var validatedRecipe = recipe
       if validatedRecipe != nil {
-        guard recipeStore != nil, let source else { throw ResultLaunchError.unavailableStore }
-        validatedRecipe?.repositoryPath = source.repositoryPath
-        if let validatedRecipe {
-          let workingPath = try validatedRecipe.workingPath(in: source.worktreePath)
-          if !validatedRecipe.destination.isEmpty {
-            _ = try ProjectLaunchRecipe.savedDestinationURL(
-              validatedRecipe.destination, projectPath: source.worktreePath, workingPath: workingPath,
-              filePathBase: validatedRecipe.filePathBase)
-          }
-        }
+        guard recipeStore != nil else { throw ResultLaunchError.unavailableStore }
+        validatedRecipe?.repositoryPath = inspected.repositoryPath
       }
+
+      let alternatives = definition.kind == .prototype ? definition.alternatives.map(\.destination) : []
+      let relativePaths = ([definition.destination] + alternatives).filter(ResultFilePathBase.applies)
+      var activeRecipe = validatedRecipe
+      if activeRecipe == nil, !relativePaths.isEmpty {
+        activeRecipe = try await recipeStore?.loadProjectLaunchRecipe(repositoryPath: inspected.repositoryPath)
+      }
+      guard generation == observationGeneration else {
+        error = "The source changed while saving. Refresh the evidence and try again."
+        return false
+      }
+      source = inspected
+      let root = inspected.worktreePath
+      let workingPath = try activeRecipe?.workingPath(in: root) ?? root
+      if let validatedRecipe, !validatedRecipe.destination.isEmpty {
+        _ = try ProjectLaunchRecipe.savedDestinationURL(
+          validatedRecipe.destination, projectPath: root, workingPath: workingPath,
+          filePathBase: validatedRecipe.filePathBase)
+      }
+      for path in relativePaths {
+        _ = try ProjectLaunchRecipe.savedDestinationURL(
+          path, projectPath: root, workingPath: workingPath, filePathBase: definition.filePathBase)
+      }
+
+      var result = definition
+      result.revise(sourceIdentity: inspected.identity)
       try await library.save(result, recipe: validatedRecipe)
       if let validatedRecipe { self.recipe = validatedRecipe }
       error = nil
