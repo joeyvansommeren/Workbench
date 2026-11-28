@@ -30,6 +30,31 @@ struct ReviewsTableDraftTests {
     #expect(!presentation.accessibilityValue.contains("Draft"))
   }
 
+  @Test("An equivalent Project status is folded into the Draft badge")
+  func duplicateDraftProjectStatus() {
+    let projectStatus = " 📝 draft "
+    let request = pullRequest("draft-pr", isDraft: true, status: projectStatus)
+    let row = GitHubReviewTableRow(pullRequest: request, sessionLinks: [])
+    let presentation = ReviewsTableRowPresentation(row: row, checks: nil, now: now)
+
+    #expect(presentation.status == nil)
+    #expect(presentation.draftTag == ReviewsTag(
+      text: "Draft", tone: .neutral, kind: .draft, sourceDetail: "GitHub Project status: \(projectStatus)"))
+    #expect(presentation.accessibilityValue.hasPrefix("Draft, by lvermeulen"))
+  }
+
+  @Test("A distinct Project status keeps its own column value")
+  func distinctProjectStatus() {
+    let request = pullRequest("draft-pr", isDraft: true, status: "In review")
+    let row = GitHubReviewTableRow(pullRequest: request, sessionLinks: [])
+    let presentation = ReviewsTableRowPresentation(row: row, checks: nil, now: now)
+
+    #expect(presentation.status == "In review")
+    #expect(presentation.draftTag?.sourceDetail == nil)
+    #expect(ReviewsTableRowPresentation.projectStatus(
+      for: pullRequest("open-pr", isDraft: false, status: "📝 Draft")).shown == "📝 Draft")
+  }
+
   // MARK: - Helpers
 
   private func pullRequest(

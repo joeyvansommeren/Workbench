@@ -255,6 +255,23 @@ struct ReviewsTableTests {
     #expect(ReviewsTableSelection.moved(from: "a", in: [], by: 1) == nil)
   }
 
+  @Test("Filtering out a selection closes its detail and Return opens a visible row")
+  func filteredDetailSelection() {
+    let selected = pullRequest("selected")
+    let remaining = pullRequest("remaining")
+
+    #expect(ReviewsTableSelection.openDetail(
+      selectedID: selected.id, closedID: nil, in: [selected, remaining]) == selected)
+    #expect(ReviewsTableSelection.openDetail(
+      selectedID: selected.id, closedID: selected.id, in: [selected, remaining]) == nil)
+    #expect(ReviewsTableSelection.openDetail(
+      selectedID: selected.id, closedID: nil, in: [remaining]) == nil)
+    #expect(ReviewsTableSelection.detailTarget(from: selected.id, in: [remaining.id]) == remaining.id)
+    #expect(ReviewsTableSelection.detailTarget(from: nil, in: [remaining.id]) == remaining.id)
+    #expect(ReviewsTableSelection.detailTarget(from: selected.id, in: [remaining.id, selected.id]) == selected.id)
+    #expect(ReviewsTableSelection.detailTarget(from: selected.id, in: []) == nil)
+  }
+
   // MARK: - Helpers
 
   private func pullRequest(

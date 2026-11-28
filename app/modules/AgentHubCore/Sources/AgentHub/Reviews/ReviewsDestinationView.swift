@@ -72,6 +72,7 @@ struct ReviewsDestinationView: View {
     let links = ReviewsSessionLinkCache.applyingStatuses(cachedLinks, statuses: support.statuses)
     let rows = ReviewsTableRows.make(pullRequests: visible, links: links, sort: viewModel.tableSort)
     let detailPullRequest = openDetailPullRequest(in: visible)
+    let showsDetail = detailPullRequest != nil
     let bulkActions = ReviewsBulkActions(rows: rows, viewModel: viewModel)
 
     VStack(spacing: 0) {
@@ -110,7 +111,7 @@ struct ReviewsDestinationView: View {
           onRetry: { await support.recoverAndRestoreSessions() },
           onOpenFilters: { isFiltersOpen = true }
         ) {
-          table(rows: rows, links: links, tileColors: tileColors)
+          table(rows: rows, links: links, tileColors: tileColors, showsDetail: showsDetail)
         }
         .frame(minWidth: ReviewsLayout.tableMinWidth, maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
@@ -135,8 +136,8 @@ struct ReviewsDestinationView: View {
       sessionCommandContext = nil
       stopBulkLaunch()
     }
-    .onExitCommand { closeDetail() }
-    .wbTracksPanelOpen(isOpen: isDetailOpen, wasClosed: $detailWasClosed)
+    .onExitCommand(perform: showsDetail ? closeDetail : nil)
+    .wbTracksPanelOpen(isOpen: showsDetail, wasClosed: $detailWasClosed)
     .task {
       agentHub.claudeSessionsViewModel.refreshCLIAvailability()
       agentHub.codexSessionsViewModel.refreshCLIAvailability()
@@ -229,7 +230,8 @@ struct ReviewsDestinationView: View {
   private func table(
     rows: [GitHubReviewTableRow],
     links: [String: [GitHubReviewSessionLink]],
-    tileColors: [String: RepositoryTileColor]
+    tileColors: [String: RepositoryTileColor],
+    showsDetail: Bool
   ) -> some View {
     let now = Date()
     let presentations = rows.map {
@@ -258,8 +260,15 @@ struct ReviewsDestinationView: View {
         select(pullRequest)
       },
       onMoveSelection: { delta in moveSelection(by: delta, in: ids, pullRequests: pullRequestsByID) },
-      isDetailOpen: isDetailOpen,
-      onOpenDetail: openDetail,
+      isDetailOpen: showsDetail,
+      onOpenDetail: {
+        guard
+          !showsDetail,
+          let id = ReviewsTableSelection.detailTarget(from: viewModel.selectedPullRequestID, in: ids),
+          let pullRequest = pullRequestsByID[id]
+        else { return }
+        select(pullRequest)
+      },
       onCloseDetail: closeDetail
     )
   }
@@ -296,14 +305,7 @@ struct ReviewsDestinationView: View {
   }
 
   private var isDetailOpen: Bool {
-    guard let selected = viewModel.selectedPullRequestID else { return false }
-    return selected != closedDetailID
-  }
-
-  private func openDetail() {
-    guard viewModel.selectedPullRequestID != nil, !isDetailOpen else { return }
-    closedDetailID = nil
-    MainThreadStallMonitor.breadcrumb("reviews detail: open")
+    openDetailPullRequest(in: viewModel.visiblePullRequests) != nil
   }
 
   private func closeDetail() {
@@ -313,8 +315,8 @@ struct ReviewsDestinationView: View {
   }
 
   private func openDetailPullRequest(in visible: [GitHubProjectPullRequest]) -> GitHubProjectPullRequest? {
-    guard isDetailOpen else { return nil }
-    return visible.first { $0.id == viewModel.selectedPullRequestID }
+    ReviewsTableSelection.openDetail(
+      selectedID: viewModel.selectedPullRequestID, closedID: closedDetailID, in: visible)
   }
 
   // MARK: - Detail
@@ -696,7 +698,7 @@ private struct ReviewsQueueContent<Table: View>: View {
     } else if viewModel.selectedSources.isEmpty {
       state(
         "folder", title: "Choose a repository source",
-        description: "Select Personal, an organisation, or the sources to include in All."
+        description: "Select Personal, an organisation, or the sources to include in All. A GitHub Project is optional."
       ) {
         Button("Open Filters", action: onOpenFilters).buttonStyle(.wbSecondary)
       }
@@ -713,6 +715,16 @@ private struct ReviewsQueueContent<Table: View>: View {
           Button("Try again") { perform(.retry) }
             .buttonStyle(.wbSecondary)
             .disabled(viewModel.isRefreshing)
+        }
+      } else if let view = viewModel.selectedView {
+        state(
+          "checkmark.circle",
+          title: "No pull requests match these filters",
+          description: "The GitHub Project view “\(view.name)” narrows this list. "
+            + "Clear it to include pull requests outside the project."
+        ) {
+          Button("Clear GitHub Project filter") { viewModel.selectProject(id: nil) }
+            .buttonStyle(.wbSecondary)
         }
       } else {
         state(
