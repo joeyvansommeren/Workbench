@@ -74,6 +74,8 @@ public struct OrchestratorItemEvent: Codable, Equatable, Sendable {
 public enum OrchestratorTransitionResult: Equatable, Sendable {
   case applied
   case duplicate
+  /// A running queue passed its resume checkpoint and requires no state change.
+  case unchanged
 }
 
 public enum OrchestratorTransitionError: Error, Equatable, Sendable {
@@ -124,6 +126,10 @@ public enum OrchestratorStateMachine {
       next.state = .paused
     case (.paused, .resumeAfterReconciliation):
       next.state = .running
+      next.attention = nil
+    case (.running, .resumeAfterReconciliation):
+      guard run.attention != nil else { return .unchanged }
+      next.attention = nil
     case (.draft, .stop), (.running, .stop), (.pausing, .stop), (.paused, .stop):
       next.state = .stopping
     case (.stopping, .confirmStopped):
@@ -176,6 +182,9 @@ public enum OrchestratorStateMachine {
       return .duplicate
     }
     try validateRevision(event.expectedRevision, current: item.revision)
+    if case .handOff = event.command, run.state == .stopping || run.state == .stopped {
+      throw OrchestratorTransitionError.invalidItemTransition
+    }
     var next = item
     try applyItemCommand(event.command, to: &next, run: run)
     next.revision += 1

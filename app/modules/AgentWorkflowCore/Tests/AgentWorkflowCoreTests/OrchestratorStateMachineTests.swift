@@ -104,6 +104,9 @@ struct OrchestratorStateMachineTests {
           #expect(try applyRun(command, to: &run) == .applied)
           #expect(run.state == target)
           #expect(run.revision == 1)
+        } else if state == .running, command == .resumeAfterReconciliation {
+          #expect(try applyRun(command, to: &run) == .unchanged)
+          #expect(run == before)
         } else {
           #expect(throws: OrchestratorTransitionError.invalidRunTransition) {
             try applyRun(command, to: &run)
