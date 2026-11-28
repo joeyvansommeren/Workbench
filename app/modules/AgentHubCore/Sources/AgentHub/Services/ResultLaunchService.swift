@@ -237,10 +237,12 @@ struct ResultServerRecipeIdentity: Equatable, Sendable {
 enum ResultServerRecipeAction: Equatable { case start, reuse, restart }
 enum ResultRecipeError: LocalizedError {
   case changed, notOwned
+  case portInUse(Int)
   var errorDescription: String? {
     switch self {
     case .changed: return "The saved launch settings changed. Restart the Workbench server to use them."
     case .notOwned: return "Workbench cannot restart this server. Stop or update it in the terminal, then try again."
+    case .portInUse(let port): return "Port \(port) is already in use. Stop the other preview or choose a different port in the launch recipe."
     }
   }
 }
