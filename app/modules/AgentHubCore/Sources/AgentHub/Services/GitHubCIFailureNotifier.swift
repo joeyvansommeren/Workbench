@@ -79,14 +79,23 @@ public final class GitHubCIFailureNotifier: GitHubCIFailureNotifierProtocol {
   /// Caps how many failed checks ride along in the notification payload.
   private static let maximumPayloadChecks = 5
 
-  private var notifiedFailureKeys: Set<String> = []
+  private let notificationPolicy: BlockingNotificationPolicy
   private let isEnabled: () -> Bool
   private let sendNotification: SendNotification
 
-  public init(
+  public convenience init(
     isEnabled: (() -> Bool)? = nil,
     sendNotification: SendNotification? = nil
   ) {
+    self.init(notificationPolicy: BlockingNotificationPolicy(), isEnabled: isEnabled, sendNotification: sendNotification)
+  }
+
+  init(
+    notificationPolicy: BlockingNotificationPolicy,
+    isEnabled: (() -> Bool)? = nil,
+    sendNotification: SendNotification? = nil
+  ) {
+    self.notificationPolicy = notificationPolicy
     self.isEnabled = isEnabled ?? {
       let defaults = UserDefaults.standard
       let pushEnabled = defaults.object(forKey: AgentHubDefaults.pushNotificationsEnabled) as? Bool ?? true
@@ -116,13 +125,10 @@ public final class GitHubCIFailureNotifier: GitHubCIFailureNotifierProtocol {
     let failedChecks = snapshot.checks.filter { $0.ciStatus == .failure }
     guard !failedChecks.isEmpty else { return }
 
-    let failureKey = [
-      context.projectPath,
-      "\(pullRequest.number)",
-      pullRequest.headRefOid ?? "no-head"
-    ].joined(separator: "|")
-    guard !notifiedFailureKeys.contains(failureKey) else { return }
-    notifiedFailureKeys.insert(failureKey)
+    let repository = Self.notificationRepository(for: pullRequest, checkout: context.projectPath)
+    guard notificationPolicy.claim(.failedCI(
+      repository: repository, number: pullRequest.number, headCommit: pullRequest.headRefOid
+    )) else { return }
 
     let payload = GitHubCIFailureNotificationPayload(
       sessionId: context.sessionId,
@@ -149,7 +155,7 @@ public final class GitHubCIFailureNotifier: GitHubCIFailureNotifierProtocol {
     content.userInfo = payload.userInfo
 
     let request = UNNotificationRequest(
-      identifier: "ci-failure-\(failureKey)",
+      identifier: "ci-failure-\(UUID().uuidString)",
       content: content,
       trigger: UNTimeIntervalNotificationTrigger(timeInterval: 0.1, repeats: false)
     )
@@ -157,6 +163,15 @@ public final class GitHubCIFailureNotifier: GitHubCIFailureNotifierProtocol {
     Task(priority: .userInitiated) {
       await sendNotification(request)
     }
+  }
+
+  private static func notificationRepository(for pullRequest: GitHubPullRequest, checkout: String) -> String {
+    guard let host = URLComponents(string: pullRequest.url)?.host?.lowercased(),
+      let reference = GitHubPullRequestURLReference(
+        urlString: pullRequest.url, expectedHost: host == "www.github.com" ? "github.com" : host),
+      reference.number == pullRequest.number
+    else { return "checkout:\(URL(fileURLWithPath: checkout).standardizedFileURL.path)" }
+    return "\(reference.host)/\(reference.owner.lowercased())/\(reference.repository.lowercased())"
   }
 
   nonisolated static func body(failedCheckNames: [String]) -> String {

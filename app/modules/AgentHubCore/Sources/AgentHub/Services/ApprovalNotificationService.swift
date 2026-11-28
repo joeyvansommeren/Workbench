@@ -95,8 +95,9 @@ public final class ApprovalNotificationService: ApprovalNotificationServiceProto
 
   private func sendPushNotification(toolName: String, projectPath: String?, sessionId: String) async {
     let content = UNMutableNotificationContent()
-    content.title = "Approval Required"
-    content.body = "\(toolName) needs your approval"
+    let isQuestion = SessionInteractiveInputTool.matches(toolName)
+    content.title = isQuestion ? "Answer Needed" : "Approval Required"
+    content.body = isQuestion ? "A session has a question for you" : "\(toolName) needs your approval"
     if let projectPath {
       content.subtitle = URL(fileURLWithPath: projectPath).lastPathComponent
     }

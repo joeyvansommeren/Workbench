@@ -18,14 +18,15 @@ private func makeCIFailurePR(
   number: Int = 10,
   title: String = "Fix everything",
   state: String = "OPEN",
-  headRefOid: String? = "abc123"
+  headRefOid: String? = "abc123",
+  url: String? = nil
 ) -> GitHubPullRequest {
   GitHubPullRequest(
     number: number,
     title: title,
     body: nil,
     state: state,
-    url: "https://github.com/test/repo/pull/\(number)",
+    url: url ?? "https://github.com/test/repo/pull/\(number)",
     headRefName: "feature-branch",
     headRefOid: headRefOid,
     baseRefName: "main",
@@ -56,10 +57,11 @@ private func makeCIFailureSnapshot(
       workflowName: "Tests"
     )
   ],
-  state: GitHubPRObservationState = .ready
+  state: GitHubPRObservationState = .ready,
+  projectPath: String = "/tmp/repo"
 ) -> GitHubPRObservationSnapshot {
   GitHubPRObservationSnapshot(
-    target: .currentBranch(projectPath: "/tmp/repo", branchName: "feature-branch"),
+    target: .currentBranch(projectPath: projectPath, branchName: "feature-branch"),
     pullRequest: pullRequest,
     checks: checks,
     state: state,
@@ -67,11 +69,13 @@ private func makeCIFailureSnapshot(
   )
 }
 
-private func makeCIFailureContext(sessionId: String = "session-1") -> GitHubCIFailureSessionContext {
+private func makeCIFailureContext(
+  sessionId: String = "session-1", projectPath: String = "/tmp/repo"
+) -> GitHubCIFailureSessionContext {
   GitHubCIFailureSessionContext(
     sessionId: sessionId,
     providerKind: .claude,
-    projectPath: "/tmp/repo",
+    projectPath: projectPath,
     branchName: "feature-branch"
   )
 }
@@ -127,7 +131,7 @@ struct GitHubCIFailureNotifierTests {
     #expect(payload?.failedChecks.first?.detailsUrl == "https://github.com/test/repo/actions/runs/99/job/1")
   }
 
-  @Test("deduplicates repeat snapshots for the same PR head commit")
+  @Test("deduplicates the same PR head across surfaces and worktrees")
   @MainActor
   func deduplicatesSameHead() async throws {
     let recorder = NotificationRequestRecorder()
@@ -135,10 +139,31 @@ struct GitHubCIFailureNotifierTests {
 
     notifier.evaluate(snapshot: makeCIFailureSnapshot(), context: makeCIFailureContext())
     notifier.evaluate(snapshot: makeCIFailureSnapshot(), context: makeCIFailureContext(sessionId: "other-surface"))
+    notifier.evaluate(
+      snapshot: makeCIFailureSnapshot(
+        pullRequest: makeCIFailurePR(url: "https://www.github.com/Test/Repo/pull/10"), projectPath: "/tmp/repo-feature"),
+      context: makeCIFailureContext(sessionId: "other-worktree", projectPath: "/tmp/repo-feature")
+    )
     try await recorder.delivered.wait(for: 1)
     try? await Task.sleep(for: .milliseconds(50))
 
     #expect(await recorder.requests.count == 1)
+  }
+
+  @Test("the same PR number and commit in different repositories remain distinct blockers")
+  @MainActor
+  func distinguishesRepositories() async throws {
+    let recorder = NotificationRequestRecorder()
+    let notifier = makeNotifier(recorder: recorder)
+
+    notifier.evaluate(snapshot: makeCIFailureSnapshot(), context: makeCIFailureContext())
+    notifier.evaluate(
+      snapshot: makeCIFailureSnapshot(pullRequest: makeCIFailurePR(url: "https://github.com/test/fork/pull/10")),
+      context: makeCIFailureContext()
+    )
+    try await recorder.delivered.wait(for: 2)
+
+    #expect(await recorder.requests.count == 2)
   }
 
   @Test("notifies again when the PR head commit changes")

@@ -1,4 +1,6 @@
+import Combine
 import Foundation
+import os
 import Testing
 
 @testable import AgentHubCore
@@ -130,6 +132,41 @@ struct SessionFileWatcherApprovalModeTests {
     await watcher.stopMonitoring(sessionId: fixture.sessionId)
   }
 
+  @Test("Approval alerts deduplicate replays while distinct requests still alert")
+  func deduplicatesApprovalAlerts() async throws {
+    let fixture = try Fixture()
+    defer { fixture.teardown() }
+    try fixture.writeSessionFile(lines: [])
+    let sidecar = ApprovalNotificationTestSidecar()
+    let notifications = ApprovalNotificationTestRecorder()
+    let watcher = SessionFileWatcher(
+      claudePath: fixture.baseURL.path, approvalNotificationService: notifications, hookSidecarWatcher: sidecar)
+    let states = TestCallbackReceipt()
+    let observation = watcher.statePublisher.sink { _ in states.record() }
+    defer { observation.cancel() }
+    await watcher.startMonitoring(
+      sessionId: fixture.sessionId, projectPath: fixture.projectPath, sessionFilePath: fixture.sessionFileURL.path)
+
+    let now = Date()
+    let first = SessionJSONLParser.PendingToolInfo(
+      toolName: "Bash", toolUseId: "first", timestamp: now, input: nil, codeChangeInput: nil)
+    let second = SessionJSONLParser.PendingToolInfo(
+      toolName: "Bash", toolUseId: "second", timestamp: now, input: nil, codeChangeInput: nil)
+    let legacyID = "hook-\(fixture.sessionId)"
+    let legacy = SessionJSONLParser.PendingToolInfo(
+      toolName: "Read", toolUseId: legacyID, timestamp: now, input: nil, codeChangeInput: nil)
+    let laterLegacy = SessionJSONLParser.PendingToolInfo(
+      toolName: "Edit", toolUseId: legacyID, timestamp: now.addingTimeInterval(1), input: nil, codeChangeInput: nil)
+    let observed: [SessionJSONLParser.PendingToolInfo?] = [first, first, nil, first, second, legacy, laterLegacy]
+    for request in observed {
+      sidecar.subject.send(SidecarUpdate(sessionId: fixture.sessionId, info: request))
+    }
+    try await states.wait(for: observed.count + 1)
+
+    #expect(notifications.tools == ["Bash", "Bash", "Read", "Edit"])
+    await watcher.stopMonitoring(sessionId: fixture.sessionId)
+  }
+
   @Test("Both providers report a replaced transcript as disconnected", arguments: [SessionProviderKind.claude, .codex])
   func reportsDisconnection(for provider: SessionProviderKind) async throws {
     let fixture = try Fixture()
@@ -171,7 +208,7 @@ struct SessionFileWatcherApprovalModeTests {
     let projectURL: URL
     let sessionFileURL: URL
     let approvalsDirectory: URL
-    let sessionId = "session-approval-mode"
+    let sessionId = UUID().uuidString
 
     var projectPath: String { projectURL.path }
 
@@ -237,5 +274,29 @@ struct SessionFileWatcherApprovalModeTests {
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
     return formatter.string(from: date)
+  }
+}
+
+private final class ApprovalNotificationTestSidecar: ClaudeHookSidecarWatcherProtocol, @unchecked Sendable {
+  let subject = PassthroughSubject<SidecarUpdate, Never>()
+  var updates: AnyPublisher<SidecarUpdate, Never> { subject.eraseToAnyPublisher() }
+
+  func startWatching(sessionId: String) async {}
+  func stopWatching(sessionId: String) async {}
+  func pendingInfo(for sessionId: String) async -> SessionJSONLParser.PendingToolInfo? { nil }
+  func permissionMode(for sessionId: String) async -> String? { nil }
+  func wipeAll() async {}
+}
+
+private final class ApprovalNotificationTestRecorder: ApprovalNotificationServiceProtocol, Sendable {
+  private let recorded = OSAllocatedUnfairLock(initialState: [String]())
+  var tools: [String] { recorded.withLock { $0 } }
+
+  func requestPermission() async -> Bool { false }
+
+  func sendApprovalNotification(
+    sessionId: String, toolName: String, projectPath: String?, model: String?, lastMessage: String?
+  ) {
+    recorded.withLock { $0.append(toolName) }
   }
 }

@@ -321,7 +321,7 @@ public final class AgentHubProvider {
 
   /// Posts macOS notifications when an observed PR's CI starts failing
   public private(set) lazy var gitHubCIFailureNotifier: any GitHubCIFailureNotifierProtocol =
-    GitHubCIFailureNotifier()
+    GitHubCIFailureNotifier(notificationPolicy: .shared)
 
   /// Routes CI-failure notification taps into the monitoring UI
   public private(set) lazy var gitHubCIFailureActionRouter: GitHubCIFailureActionRouter = .init()
