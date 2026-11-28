@@ -42,7 +42,29 @@ public protocol GitWorktreeRemovalServiceProtocol: Sendable {
   func removeOrphanedWorktree(at worktreePath: String, parentRepoPath: String) async throws
 }
 
-public actor GitWorktreeService: GitWorktreeInventoryServiceProtocol, GitWorktreeRemovalServiceProtocol {
+protocol GitHubReviewFollowUpWorktreePreparing: Sendable {
+  func prepareReviewFollowUp(
+    _ context: GitHubReviewFollowUpContext, at repositoryPath: String, branchName: String
+  ) async throws -> WorktreeBranch
+}
+
+enum GitHubReviewFollowUpWorktreeError: LocalizedError {
+  case noMatchingFetchRemote
+  case headChanged
+  case cannotCreateWorktree
+
+  var errorDescription: String? {
+    switch self {
+    case .noMatchingFetchRemote: "No fetch remote matches this pull request. Check the repository remotes."
+    case .headChanged: "The pull request head changed. Refresh its details and try again."
+    case .cannotCreateWorktree: "Could not fetch the pull request or create its worktree. Check repository access and try again."
+    }
+  }
+}
+
+public actor GitWorktreeService: GitWorktreeInventoryServiceProtocol, GitWorktreeRemovalServiceProtocol,
+  GitHubReviewFollowUpWorktreePreparing
+{
   private let service: WorktreeManagementService
 
   public init(service: WorktreeManagementService = WorktreeManagementService()) {
@@ -59,6 +81,34 @@ public actor GitWorktreeService: GitWorktreeInventoryServiceProtocol, GitWorktre
 
   public func listWorktrees(at repoPath: String) async throws -> [GitWorktreeInventoryItem] {
     try await service.listWorktrees(at: repoPath).map(Self.inventoryItem)
+  }
+
+  func prepareReviewFollowUp(
+    _ context: GitHubReviewFollowUpContext, at repositoryPath: String, branchName: String
+  ) async throws -> WorktreeBranch {
+    do {
+      let urls = try await service.remoteFetchURLs(at: repositoryPath)
+      guard let remote = urls.first(where: context.matchesFetchRemote) else {
+        throw GitHubReviewFollowUpWorktreeError.noMatchingFetchRemote
+      }
+      guard try await service.fetchVerifiedPullRequestHead(
+        number: context.reference.number, from: remote, expectedCommit: context.head, at: repositoryPath
+      ) else {
+        throw GitHubReviewFollowUpWorktreeError.headChanged
+      }
+      try Task.checkCancellation()
+      let directory = Self.worktreeDirectoryName(
+        for: branchName, repoName: URL(fileURLWithPath: repositoryPath).lastPathComponent)
+      let path = try await createWorktreeWithNewBranch(
+        at: repositoryPath, newBranchName: branchName, directoryName: directory, startPoint: context.head)
+      return WorktreeBranch(name: branchName, path: path, isWorktree: true, isExpanded: true)
+    } catch let error as GitHubReviewFollowUpWorktreeError {
+      throw error
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch {
+      throw GitHubReviewFollowUpWorktreeError.cannotCreateWorktree
+    }
   }
 
   public func getRemoteBranches(at repoPath: String) async throws -> [RemoteBranch] {

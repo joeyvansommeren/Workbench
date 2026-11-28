@@ -152,11 +152,14 @@ final class GitHubPromptLibrary {
 
   func renderedPrompt(
     template: GitHubPromptTemplate,
-    context: GitHubPromptContext
+    context: GitHubPromptContext,
+    quotePullRequestTitle: Bool = false
   ) -> String {
     var result = template.prompt
     for (name, value) in context.values {
-      result = result.replacingOccurrences(of: "{{\(name)}}", with: value)
+      let replacement = quotePullRequestTitle && name == "pull_request_title"
+        ? String(value.prefix(500)).debugDescription : value
+      result = result.replacingOccurrences(of: "{{\(name)}}", with: replacement)
     }
 
     // Always appended, also to saved/edited templates: parallel review agents
@@ -219,7 +222,7 @@ final class GitHubPromptLibrary {
         Fix the failing CI for {{pull_request_title}} (#{{pull_request_number}}) in {{repository}}.
         Pull request: {{pull_request_url}}
 
-        Use `gh pr view {{pull_request_url}}` and `gh pr checks {{pull_request_url}}` to inspect the current head and failing checks. Read the failing GitHub Actions logs and repository instructions before editing. Verify that the active checkout or worktree is on the pull request head branch before changing files. Implement the smallest correct fix and run the relevant local validation.
+        Use `gh pr view {{pull_request_url}}` and `gh pr checks {{pull_request_url}}` to inspect the current head and failing checks. Read the failing GitHub Actions logs and repository instructions before editing. Verify that the isolated checkout was created from the pull request head before changing files. Implement the smallest correct fix and run the relevant local validation.
 
         Do not merge or approve the pull request. Do not push unless the user or active workflow policy explicitly authorizes it. Report the root cause, changed files, validation results, and anything still failing.
         """,
@@ -232,7 +235,7 @@ final class GitHubPromptLibrary {
         Resolve the actionable review comments for {{pull_request_title}} (#{{pull_request_number}}) in {{repository}}.
         Pull request: {{pull_request_url}}
 
-        Inspect the latest review state and unresolved threads with `gh`. Read the repository instructions, verify that the active checkout or worktree is on the pull request head branch, and understand each comment before editing. Implement the requested changes where they are correct, run relevant validation, and explain clearly when a comment should not be applied.
+        Inspect the latest review state and unresolved threads with `gh`. Read the repository instructions, verify that the isolated checkout was created from the pull request head, and understand each comment before editing. Implement the requested changes where they are correct, run relevant validation, and explain clearly when a comment should not be applied.
 
         Resolve a GitHub review thread only after its request is fully addressed and verified. Do not dismiss unaddressed feedback, merge the pull request, or push unless the user or active workflow policy explicitly authorizes it. Summarize every handled thread, code change, and validation result.
         """,

@@ -543,6 +543,21 @@ public final class GitHubReviewsViewModel {
     }
   }
 
+  func loadReviewFollowUpDetail(
+    _ request: GitHubProjectPullRequest, account: GitHubReviewAccount, revision: Int
+  ) async -> GitHubReviewDetail? {
+    do {
+      let detail = try await service.pullRequestDetail(request, account: account)
+      guard !Task.isCancelled, sourceAccount == account, sourceRevision == revision else { return nil }
+      return detail
+    } catch {
+      guard !Task.isCancelled, sourceAccount == account, sourceRevision == revision else { return nil }
+      if error as? GitHubReviewSourceError == .accountChanged { clearAccount() }
+      presentRecoveryIssue(for: error)
+      return nil
+    }
+  }
+
   public func registerReviewLaunch(
     for pullRequest: GitHubProjectPullRequest,
     provider: SessionProviderKind,

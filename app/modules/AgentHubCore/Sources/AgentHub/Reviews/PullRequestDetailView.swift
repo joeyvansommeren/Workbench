@@ -41,6 +41,16 @@ struct PullRequestReviewControl {
     onReview(agent, template)
   }
 
+  func followUpTemplate(for followUp: GitHubReviewFollowUp) -> GitHubPromptTemplate? {
+    templates.first { GitHubReviewFollowUp(template: $0) == followUp }
+  }
+
+  func startFollowUp(_ followUp: GitHubReviewFollowUp) {
+    guard !isStarting, isAgentAvailable(agent), let template = followUpTemplate(for: followUp)
+    else { return }
+    onReview(agent, template)
+  }
+
   static func displayName(_ agent: SessionProviderKind) -> String {
     switch agent {
     case .claude: return "Claude Code"
@@ -265,6 +275,9 @@ struct PullRequestDetailView: View {
         .accessibilityIdentifier("reviews.openOnGitHub")
       }
       reviewButton
+      if let detail, detailError == nil {
+        PullRequestFollowUpButtons(detail: detail, review: review)
+      }
       if !review.isAgentAvailable(review.agent) {
         Text("Install \(PullRequestReviewControl.displayName(review.agent)) to ask for a review")
           .wbText(.callout)
@@ -282,7 +295,7 @@ struct PullRequestDetailView: View {
     let agent = review.agent
     let isAvailable = review.isAgentAvailable(agent)
     let title =
-      review.isStarting ? "Starting review…" : "Ask agent to review"
+      review.isStarting ? "Starting session…" : "Ask agent to review"
     // Only the primary half disables (agent missing, no prompt), so the menu
     // stays open for picking another agent. While a review starts, both do.
     return SplitButton(
@@ -452,6 +465,37 @@ struct PullRequestDetailView: View {
       ?? detail.flatMap {
         GitHubReviewSessionLinker.ticketKeys(inTitle: $0.pullRequest.headRefName).sorted().first
       }
+  }
+}
+
+private struct PullRequestFollowUpButtons: View {
+  let detail: GitHubReviewDetail
+  let review: PullRequestReviewControl
+
+  private var actions: [GitHubReviewFollowUp] {
+    GitHubReviewFollowUp.allCases.filter {
+      review.followUpTemplate(for: $0) != nil && !$0.evidence(in: detail).isEmpty
+    }
+  }
+
+  var body: some View {
+    if !actions.isEmpty {
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: DesignTokens.Spacing.sm) { buttons }
+          .fixedSize(horizontal: true, vertical: false)
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) { buttons }
+      }
+      .disabled(review.isStarting || !review.isAgentAvailable(review.agent))
+    }
+  }
+
+  private var buttons: some View {
+    ForEach(actions, id: \.self) { action in
+      Button(action.title) { review.startFollowUp(action) }
+        .buttonStyle(.wbSecondary)
+        .help("Start \(PullRequestReviewControl.displayName(review.agent)) in a separate worktree from the pull request head")
+        .accessibilityIdentifier("reviews.followUp.\(action.rawValue)")
+    }
   }
 }
 
