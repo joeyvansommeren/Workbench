@@ -44,9 +44,6 @@ struct SessionProgressButton: View {
       if let completed = progress.lastCompletedAt {
         timestamp("Last recorded completion", date: completed)
       }
-      if let publication = progress.publication {
-        Text(publication)
-      }
       if let actionTitle {
         Button(actionTitle) {
           showsDetails = false

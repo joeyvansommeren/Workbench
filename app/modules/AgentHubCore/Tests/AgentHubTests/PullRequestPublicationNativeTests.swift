@@ -8,17 +8,34 @@ import Testing
 @MainActor
 @Suite("Publication action native layout", .serialized)
 struct PullRequestPublicationNativeTests {
-  @Test("The session header hosts the publication action at compact and regular widths")
-  func captureHeader() async throws {
+  @Test("The session header hosts publication and PR status at compact and regular widths", arguments: [false, true])
+  func captureHeader(observedPullRequest: Bool) async throws {
+    let path = "/fixture"
+    let branch = "codex/a-long-feature-branch-name"
+    let checks = [GitHubCheckRun(name: "Tests", status: "COMPLETED", conclusion: "SUCCESS")]
+    let request = GitHubPullRequest(
+      number: 123, title: "Fixture", body: nil, state: "OPEN",
+      url: "https://github.com/fixture/workbench/pull/123", headRefName: branch, headRefOid: "head",
+      baseRefName: "main", author: nil, createdAt: nil, updatedAt: nil, isDraft: false, mergeable: "MERGEABLE",
+      mergeStateStatus: "CLEAN", additions: 0, deletions: 0, changedFiles: 0, reviewDecision: "APPROVED",
+      statusCheckRollup: checks, labels: nil, reviewRequests: nil, comments: nil)
+    let progress = SessionProgressPresentation(
+      state: .init(status: .responseReady), projectPath: path, branch: branch,
+      snapshot: observedPullRequest ? GitHubPRObservationSnapshot(
+        target: .currentBranch(projectPath: path, branchName: branch), pullRequest: request,
+        checks: checks, state: .ready, lastRefreshedAt: Date(timeIntervalSince1970: 1)
+      ) : nil)
+    #expect((progress.pullRequest != nil) == observedPullRequest)
+
     for width in [260.0, 560.0, 800.0] {
       for scheme in [ColorScheme.light, .dark] {
         let header = SessionHeaderView(
           presentation: .init(
             id: "fixture", title: "Restore Wiśniewska-Kowalczyk’s workspace after an interrupted build",
-            providerKind: .codex, repositoryName: "native-fixture", repositoryPath: "/fixture",
-            branchName: "codex/a-long-feature-branch-name", status: .responseReady, isPending: false),
-          progress: .init(state: .init(status: .responseReady), projectPath: "/fixture"),
-          onProgressAction: {}, publicationSuggestion: .create, onPublicationAction: {},
+            providerKind: .codex, repositoryName: "native-fixture", repositoryPath: path,
+            branchName: branch, status: .responseReady, isPending: false),
+          progress: progress,
+          onProgressAction: {}, publicationSuggestion: observedPullRequest ? .open : .create, onPublicationAction: {},
           contextFraction: 0.43, availableContentModes: [.terminal, .editor, .diffs],
           contentMode: .constant(.terminal), showsResult: false, onToggleResult: {},
           isSidePanelVisible: true, onToggleSidePanel: {}, actionsMenu: { _ in EmptyView() }
@@ -49,7 +66,8 @@ struct PullRequestPublicationNativeTests {
         host.cacheDisplay(in: rect, to: image)
         let output = try #require(image.representation(using: .png, properties: [:]))
         let appearance = scheme == .light ? "light" : "dark"
-        try output.write(to: URL(fileURLWithPath: "/private/tmp/tes321-pinned-header-\(Int(width))-\(appearance).png"))
+        let fixture = observedPullRequest ? "tes283-pr-header" : "tes321-pinned-header"
+        try output.write(to: URL(fileURLWithPath: "/private/tmp/\(fixture)-\(Int(width))-\(appearance).png"))
         #expect(image.pixelsWide >= Int(width))
       }
     }
