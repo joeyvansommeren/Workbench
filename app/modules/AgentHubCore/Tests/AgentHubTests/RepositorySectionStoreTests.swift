@@ -40,6 +40,37 @@ struct RepositorySectionStoreTests {
     #expect(snapshot.sectionID(forRepositoryRoot: worktreePath) == nil)
   }
 
+  @Test("Aliased checkout paths resolve to the most specific tracked owner")
+  func resolvesAliasedWorktreeOwner() throws {
+    let fixture = try Fixture()
+    defer { fixture.teardown() }
+    let ownerRoot = try fixture.directory(named: "owner")
+    let surroundingRoot = try fixture.directory(named: "surrounding")
+    let sources = try fixture.directory(named: "surrounding/feature/Sources")
+    let checkout = sources.deletingLastPathComponent()
+    let alias = fixture.root.appendingPathComponent("checkout-alias", isDirectory: true)
+    try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: checkout)
+    let owner = RepositorySection(id: UUID(), name: "Owner")
+    let surrounding = RepositorySection(id: UUID(), name: "Surrounding")
+    let ownerPath = try #require(RepositorySectionSnapshot.canonicalRoot(ownerRoot.path))
+    let surroundingPath = try #require(RepositorySectionSnapshot.canonicalRoot(surroundingRoot.path))
+    let surroundingRepository = SelectedRepository(path: surroundingRoot.path)
+    let snapshot = RepositorySectionSnapshot(
+      sections: [owner, surrounding], memberships: [ownerPath: owner.id, surroundingPath: surrounding.id])
+
+    let recordedCheckout = SelectedRepository(path: ownerRoot.path, worktrees: [
+      WorktreeBranch(name: "feature", path: checkout.path, isWorktree: true),
+    ])
+    #expect(snapshot.sectionID(forCheckout: alias.appendingPathComponent("Sources").path,
+      repositories: [surroundingRepository, recordedCheckout]) == owner.id)
+
+    let recordedAlias = SelectedRepository(path: ownerRoot.path, worktrees: [
+      WorktreeBranch(name: "feature", path: alias.path, isWorktree: true),
+    ])
+    #expect(snapshot.sectionID(forCheckout: sources.path,
+      repositories: [surroundingRepository, recordedAlias]) == owner.id)
+  }
+
   @Test("Renaming and moving a section preserve other windows' changes and repository memberships")
   func editsWithTwoStores() async throws {
     let fixture = try Fixture()

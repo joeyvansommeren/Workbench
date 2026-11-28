@@ -20,8 +20,21 @@ struct RepositorySectionSnapshot: Equatable, Sendable {
   }
 
   func sectionID(forCheckout path: String, repositories: [SelectedRepository]) -> UUID? {
-    let root = WorktreeModuleResolver.modulePath(for: path, repositories: repositories, mode: .parent)
-    return sectionID(forRepositoryRoot: root)
+    guard let checkout = Self.canonicalRoot(path) else { return nil }
+    var owner = checkout
+    var matchedPathLength = 0
+    for repository in repositories {
+      guard let root = Self.canonicalRoot(repository.path) else { continue }
+      let worktrees = repository.worktrees.compactMap { Self.canonicalRoot($0.path) }
+      for candidate in [root] + worktrees {
+        guard candidate.count > matchedPathLength,
+          candidate == "/" || checkout == candidate || checkout.hasPrefix(candidate + "/")
+        else { continue }
+        owner = root
+        matchedPathLength = candidate.count
+      }
+    }
+    return memberships[owner]
   }
 
   static func canonicalRoot(_ path: String) -> String? {
