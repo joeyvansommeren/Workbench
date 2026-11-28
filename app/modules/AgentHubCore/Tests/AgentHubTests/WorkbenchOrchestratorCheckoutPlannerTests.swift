@@ -3,7 +3,7 @@ import AgentWorkflowCore
 import Foundation
 import Testing
 
-@testable import AgentHub
+@testable import AgentHubCore
 
 @Suite("Workbench orchestrator checkout planner")
 struct WorkbenchOrchestratorCheckoutPlannerTests {
