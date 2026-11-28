@@ -107,16 +107,21 @@ public enum ChatTranscriptLoad: Equatable, Sendable {
   /// The file does not exist or cannot be opened yet.
   case missing
   /// The file exists; `items` may be empty while the session has not written a message.
-  case loaded([ChatTranscriptItem], runtime: ChatTranscriptRuntime = ChatTranscriptRuntime())
+  case loaded([ChatTranscriptItem], runtime: ChatTranscriptRuntime = ChatTranscriptRuntime(), hasEarlierItems: Bool = false)
 
   public var items: [ChatTranscriptItem] {
-    if case .loaded(let items, _) = self { return items }
+    if case .loaded(let items, _, _) = self { return items }
     return []
   }
 
   public var runtime: ChatTranscriptRuntime {
-    if case .loaded(_, let runtime) = self { return runtime }
+    if case .loaded(_, let runtime, _) = self { return runtime }
     return ChatTranscriptRuntime()
+  }
+
+  public var hasEarlierItems: Bool {
+    if case .loaded(_, _, let hasEarlierItems) = self { return hasEarlierItems }
+    return false
   }
 }
 
@@ -138,6 +143,7 @@ public actor ChatTranscriptReader: ChatTranscriptReading {
   private struct State {
     var offset: UInt64 = 0
     var items: [ChatTranscriptItem] = []
+    var hasEarlierItems = false
     /// Queue and background-task facts for the whole file; not pruned with `items`.
     var runtime = ChatTranscriptRuntime()
     /// Identity of the file the offset belongs to; a new inode means a replaced file.
@@ -145,6 +151,10 @@ public actor ChatTranscriptReader: ChatTranscriptReading {
     /// The last bytes before `offset`; an in-place rewrite changes them.
     var tail = Data()
     var lastUsed = Date()
+
+    var load: ChatTranscriptLoad {
+      .loaded(items, runtime: runtime, hasEarlierItems: hasEarlierItems)
+    }
   }
 
   private var states: [String: State] = [:]
@@ -185,7 +195,7 @@ public actor ChatTranscriptReader: ChatTranscriptReading {
       let lastNewline = data.lastIndex(of: 0x0A)  // only complete lines; a partial last line waits
     else {
       remember(state, for: path)
-      return .loaded(state.items, runtime: state.runtime)
+      return state.load
     }
     let complete = data[data.startIndex...lastNewline]
     let newOffset = state.offset + UInt64(complete.count)
@@ -197,7 +207,7 @@ public actor ChatTranscriptReader: ChatTranscriptReading {
       // A cancelled caller (the chat moved to another session) stops here; the
       // saved state stays as it was, so the next load starts clean.
       if index % Self.cancellationCheckInterval == 0, Task.isCancelled {
-        return .loaded(state.items, runtime: state.runtime)
+        return state.load
       }
       lineNumber += 1
       let idPrefix = "\(path)#\(newOffset)-\(lineNumber)"
@@ -211,13 +221,14 @@ public actor ChatTranscriptReader: ChatTranscriptReading {
     }
     if parsedItems.count > maxItems {
       parsedItems.removeFirst(parsedItems.count - maxItems)
+      state.hasEarlierItems = true
     }
     state.offset = newOffset
     state.items = parsedItems
     state.runtime = runtime
     state.tail = complete.suffix(Self.tailLength)
     remember(state, for: path)
-    return .loaded(state.items, runtime: state.runtime)
+    return state.load
   }
 
   private func remember(_ state: State, for path: String) {

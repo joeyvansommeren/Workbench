@@ -1056,7 +1056,7 @@ public struct WebPreviewView: View {
     hasLoadedExternalContent = false
     launchOptionsStatusOverride = nil
     await applyResolution(WebPreviewExternalRecovery.initial(projectPath: projectPath).resolution)
-    DevServerManager.shared.connectToExistingServer(for: serverKey, url: url)
+    DevServerManager.shared.connectToExistingServer(for: serverKey, url: url, projectPath: projectPath)
   }
 
   // MARK: - Launch Options Actions

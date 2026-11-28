@@ -14,6 +14,7 @@ struct SessionHeaderView<ActionsMenu: View>: View {
   let presentation: SessionPresentation
   let progress: SessionProgressPresentation
   let onProgressAction: () -> Void
+  var taskSummary: SessionTaskReturnPresentation? = nil
   var publicationSuggestion: SessionPublicationSuggestion? = nil
   var onPublicationAction: () -> Void = {}
   let contextFraction: Double?
@@ -83,7 +84,7 @@ struct SessionHeaderView<ActionsMenu: View>: View {
           .foregroundStyle(Color.wbTextPrimary)
           .lineLimit(1)
           .truncationMode(.tail)
-        SessionProgressButton(progress: progress, onAction: onProgressAction)
+        SessionProgressButton(progress: progress, onAction: onProgressAction, taskSummary: taskSummary)
           .fixedSize()
       }
       metaLine

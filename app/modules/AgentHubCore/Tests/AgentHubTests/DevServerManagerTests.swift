@@ -157,6 +157,88 @@ struct DevServerManagerTests {
     }
   }
 
+  @Test("Port selection respects pending Workbench claims and occupied sockets")
+  func portSelectionSkipsBusyPorts() {
+    let claimed = Set([5173, 5175])
+    let available: (Int) -> Bool = { $0 != 5174 }
+    #expect(DevServerManager.selectPreviewPort(startingAt: 5173, allowsAlternates: true,
+      claimed: claimed, isAvailable: available) == 5176)
+    #expect(DevServerManager.selectPreviewPort(startingAt: 5173, allowsAlternates: false,
+      claimed: claimed, isAvailable: available) == nil)
+    #expect(DevServerManager.selectPreviewPort(startingAt: 65535, allowsAlternates: true,
+      claimed: [65535], isAvailable: available) == nil)
+    #expect(DevServerManager.selectPreviewPort(startingAt: 0, allowsAlternates: true,
+      claimed: [], isAvailable: available) == nil)
+  }
+
+  @Test("Fixed-port auto-detected servers keep their default port; recipes and injectable servers fail")
+  func fixedPortFallback() {
+    #expect(DevServerManager.fallbackPreviewPort(defaultPort: 3000, isRecipe: false,
+      canOverridePort: false) == 3000)
+    #expect(DevServerManager.fallbackPreviewPort(defaultPort: 6006, isRecipe: false,
+      canOverridePort: false) == 6006)
+    #expect(DevServerManager.fallbackPreviewPort(defaultPort: 3000, isRecipe: true,
+      canOverridePort: false) == nil)
+    #expect(DevServerManager.fallbackPreviewPort(defaultPort: 5173, isRecipe: false,
+      canOverridePort: true) == nil)
+    #expect(DevServerManager.fallbackPreviewPort(defaultPort: 0, isRecipe: false,
+      canOverridePort: false) == nil)
+  }
+
+  @Test("A saved preview cannot open or launch on a second checkout's claimed port")
+  func recipeRefusesOtherCheckoutPort() async throws {
+    let manager = DevServerManager()
+    let url = try #require(URL(string: "http://localhost:3000"))
+    manager.connectToExistingServer(for: "worktree-a", url: url, projectPath: "/tmp/preview-a")
+    let other = ResultServerRecipeIdentity(projectPath: "/tmp/preview-b", executable: "npm",
+      arguments: ["run", "dev"], port: 3000)
+    #expect(throws: ResultRecipeError.self) {
+      try manager.validateRecipe(for: "worktree-b:result", identity: other)
+    }
+    do {
+      try await manager.startRecipe(for: "worktree-b:result", projectPath: other.projectPath,
+        executable: other.executable, arguments: other.arguments, port: other.port)
+      Issue.record("Expected the occupied port to block launch")
+    } catch ResultRecipeError.portInUse(let port) {
+      #expect(port == 3000)
+    }
+    #expect(manager.state(for: "worktree-b:result") == .idle)
+    #expect(manager.state(for: "worktree-a") == .ready(url: url))
+
+    let same = ResultServerRecipeIdentity(projectPath: "/tmp/preview-a/web", executable: "npm",
+      arguments: ["run", "dev"], port: 3000, worktreePath: "/tmp/preview-a/")
+    try manager.validateRecipe(for: "same-checkout:result", identity: same)
+    manager.stopServer(for: "worktree-a")
+    try manager.validateRecipe(for: "worktree-b:result", identity: other)
+  }
+
+  @Test("Connecting the same port from another checkout shows a collision")
+  func attachingPortKeepsOriginalCheckout() throws {
+    let manager = DevServerManager()
+    let url = try #require(URL(string: "http://localhost:3000"))
+    manager.connectToExistingServer(for: "first", url: url, projectPath: "/tmp/preview-a")
+    manager.connectToExistingServer(for: "other", url: url, projectPath: "/tmp/preview-b")
+    #expect(manager.state(for: "other") == .failed(error: ResultRecipeError.portInUse(3000).localizedDescription))
+    #expect(manager.state(for: "first") == .ready(url: url))
+    manager.connectToExistingServer(for: "shared", url: url, projectPath: "/tmp/preview-a")
+    #expect(manager.state(for: "shared") == .ready(url: url))
+  }
+
+  @Test("Preview sessions at a worktree root and its launch subdirectory share a port claim")
+  func checkoutClaimUsesGitRoot() throws {
+    let manager = DevServerManager()
+    let url = try #require(URL(string: "http://localhost:3000"))
+    let root = try makeProjectFixture(packageJSON: "{}")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let web = root.appendingPathComponent("web", isDirectory: true)
+    try FileManager.default.createDirectory(at: web, withIntermediateDirectories: true)
+    try "gitdir: /tmp/fixture-worktree".write(to: root.appendingPathComponent(".git"),
+      atomically: true, encoding: .utf8)
+    manager.connectToExistingServer(for: "web", url: url, projectPath: web.path)
+    manager.connectToExistingServer(for: "root", url: url, projectPath: root.path)
+    #expect(manager.state(for: "root") == .ready(url: url))
+  }
+
   private func makeProjectFixture(packageJSON: String) throws -> URL {
     let rootURL = FileManager.default.temporaryDirectory
       .appendingPathComponent("DevServerManagerTests-\(UUID().uuidString)", isDirectory: true)

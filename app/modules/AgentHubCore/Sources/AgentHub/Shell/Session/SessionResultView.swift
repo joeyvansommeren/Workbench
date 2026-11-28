@@ -81,7 +81,7 @@ struct SessionResultView: View {
               Task { await model.open(result: result ?? draft, destination: destination) }
             }
             .disabled(model.isOpening)
-            Button("Edit launch recipe") { editing = true }
+            Button("Edit result and recipe") { editing = true }
           }
         }
         if library.isLoaded, let destination = model.restartDestination {
@@ -117,7 +117,7 @@ struct SessionResultView: View {
     .sheet(isPresented: $editing) {
       SessionResultEditor(result: result ?? draft, recipe: model.recipe ?? model.suggestedRecipe,
         repositoryPath: model.source?.repositoryPath ?? session.projectPath) { definition, recipe in
-          await model.save(definition, recipe: recipe, library: library)
+          await model.save(definition, recipe: recipe, library: library) ? nil : model.editorSaveError
         }
     }
     .sheet(isPresented: $showingFinish) {

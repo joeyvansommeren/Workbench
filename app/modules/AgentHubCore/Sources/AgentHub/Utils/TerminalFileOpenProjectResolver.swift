@@ -52,7 +52,7 @@ enum TerminalFileOpenProjectResolver {
     return candidates.max { $0.count < $1.count }
   }
 
-  private static func gitRoot(containing filePath: String, fileManager: FileManager) -> String? {
+  static func gitRoot(containing filePath: String, fileManager: FileManager = .default) -> String? {
     var isDirectory: ObjCBool = false
     let exists = fileManager.fileExists(atPath: filePath, isDirectory: &isDirectory)
     var current = exists && isDirectory.boolValue

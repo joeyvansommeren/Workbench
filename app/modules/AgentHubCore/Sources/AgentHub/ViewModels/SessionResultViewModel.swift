@@ -18,6 +18,11 @@ final class SessionResultViewModel {
   private let opener: any ResultDestinationOpening
   private let recipeStore: (any ProjectLaunchRecipeStoreProtocol)?
 
+  var editorSaveError: String {
+    let ambiguity = ResultLaunchError.ambiguousFilePath.localizedDescription
+    return error == ambiguity ? ambiguity : "Could not save. Check the paths and try again."
+  }
+
   init(recipeStore: (any ProjectLaunchRecipeStoreProtocol)?,
     sourceService: any ResultSourceInspecting = ResultSourceService(),
     health: any ResultHealthChecking = ResultHealthService(),
@@ -71,26 +76,38 @@ final class SessionResultViewModel {
     invalidateSource()
     let generation = observationGeneration
     let inspected = await sourceService.inspect(projectPath: definition.projectPath)
-    guard generation == observationGeneration else {
-      error = "The source changed while saving. Refresh the evidence and try again."
-      return false
-    }
-    source = inspected
-    var result = definition
-    result.revise(sourceIdentity: source?.identity)
     do {
       var validatedRecipe = recipe
       if validatedRecipe != nil {
-        guard recipeStore != nil, let source else { throw ResultLaunchError.unavailableStore }
-        validatedRecipe?.repositoryPath = source.repositoryPath
-        if let validatedRecipe {
-          let workingPath = try validatedRecipe.workingPath(in: source.worktreePath)
-          if !validatedRecipe.destination.isEmpty {
-            _ = try ProjectLaunchRecipe.destinationURL(
-              validatedRecipe.destination, projectPath: source.worktreePath, relativeTo: workingPath)
-          }
-        }
+        guard recipeStore != nil else { throw ResultLaunchError.unavailableStore }
+        validatedRecipe?.repositoryPath = inspected.repositoryPath
       }
+
+      let alternatives = definition.kind == .prototype ? definition.alternatives.map(\.destination) : []
+      let relativePaths = ([definition.destination] + alternatives).filter(ResultFilePathBase.applies)
+      var activeRecipe = validatedRecipe
+      if activeRecipe == nil, !relativePaths.isEmpty {
+        activeRecipe = try await recipeStore?.loadProjectLaunchRecipe(repositoryPath: inspected.repositoryPath)
+      }
+      guard generation == observationGeneration else {
+        error = "The source changed while saving. Refresh the evidence and try again."
+        return false
+      }
+      source = inspected
+      let root = inspected.worktreePath
+      let workingPath = try activeRecipe?.workingPath(in: root) ?? root
+      if let validatedRecipe, !validatedRecipe.destination.isEmpty {
+        _ = try ProjectLaunchRecipe.savedDestinationURL(
+          validatedRecipe.destination, projectPath: root, workingPath: workingPath,
+          filePathBase: validatedRecipe.filePathBase)
+      }
+      for path in relativePaths {
+        _ = try ProjectLaunchRecipe.savedDestinationURL(
+          path, projectPath: root, workingPath: workingPath, filePathBase: definition.filePathBase)
+      }
+
+      var result = definition
+      result.revise(sourceIdentity: inspected.identity)
       try await library.save(result, recipe: validatedRecipe)
       if let validatedRecipe { self.recipe = validatedRecipe }
       error = nil
@@ -133,11 +150,15 @@ final class SessionResultViewModel {
       if error != nil { throw ResultLaunchError.unavailableStore }
       let fallback = result.kind == .native ? recipe?.nativeTarget ?? "" : recipe?.destination ?? ""
       let destination = override ?? (result.destination.isEmpty ? fallback : result.destination)
+      var filePathBase = result.filePathBase
+      if override == nil, result.destination.isEmpty {
+        filePathBase = result.kind == .native ? .recipeDirectory : recipe?.filePathBase
+      }
       requestedDestination = destination
       let root = source?.worktreePath ?? result.projectPath
       if result.kind == .native {
         let nativeRecipe = recipe ?? ProjectLaunchRecipe(repositoryPath: source?.repositoryPath ?? root)
-        let target = try nativeRecipe.nativeBuildURL(in: root, destination: destination)
+        let target = try nativeRecipe.nativeBuildURL(in: root, destination: destination, filePathBase: filePathBase)
         try Task.checkCancellation()
         opener.reveal(target)
         launchMessage = "Revealed the requested build. Its version and starting state are not verified."
@@ -145,15 +166,21 @@ final class SessionResultViewModel {
         return
       }
       let workingPath = try recipe?.workingPath(in: root) ?? root
-      let url = try ProjectLaunchRecipe.destinationURL(destination, projectPath: root, relativeTo: workingPath)
+      let url = try ProjectLaunchRecipe.savedDestinationURL(
+        destination, projectPath: root, workingPath: workingPath, filePathBase: filePathBase)
       var launchRecipe = recipe
       launchRecipe?.destination = url.absoluteString
-      if let launchRecipe, !launchRecipe.executable.isEmpty, !url.isFileURL,
-        ["localhost", "127.0.0.1", "::1"].contains(url.host?.lowercased() ?? "") {
+      let localRecipe: ProjectLaunchRecipe? = launchRecipe.flatMap { recipe in
+        guard !recipe.executable.isEmpty, url.resultPreviewPort != nil else { return nil }
+        return recipe
+      }
+      let serverKey = result.id + ":result"
+      try server.validatePort(destination: url, key: serverKey, worktreePath: root)
+      if let localRecipe {
         if restart {
-          try await server.restart(recipe: launchRecipe, key: result.id + ":result", worktreePath: root)
+          try await server.restart(recipe: localRecipe, key: serverKey, worktreePath: root)
         } else {
-          try server.validate(recipe: launchRecipe, key: result.id + ":result", worktreePath: root)
+          try server.validate(recipe: localRecipe, key: serverKey, worktreePath: root)
         }
       }
       if url.isFileURL {
@@ -165,7 +192,7 @@ final class SessionResultViewModel {
           guard var recipe, !recipe.executable.isEmpty else { throw ResultLaunchError.unreachable }
           // The exact selected route is also the launch health target; never silently use a homepage.
           recipe.destination = url.absoluteString
-          if !restart { try await server.start(recipe: recipe, key: result.id + ":result", worktreePath: root) }
+          if !restart { try await server.start(recipe: recipe, key: serverKey, worktreePath: root) }
           for _ in 0..<10 {
             try Task.checkCancellation()
             status = await health.status(of: url)
@@ -182,6 +209,8 @@ final class SessionResultViewModel {
         }
       }
       try Task.checkCancellation()
+      // Another preview may have claimed the port during the health probe.
+      try server.validatePort(destination: url, key: serverKey, worktreePath: root)
       guard opener.open(url) else { throw ResultLaunchError.unsupportedDestination }
       launchMessage = "Opened the requested destination. Check the version and starting state."
       error = nil

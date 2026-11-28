@@ -154,15 +154,26 @@ private final class ResultHealthProbe: NSObject, URLSessionDataDelegate, @unchec
   }
 }
 
+extension URL {
+  var resultPreviewPort: Int? {
+    guard let scheme = scheme?.lowercased(), let defaultPort = ["http": 80, "https": 443][scheme],
+      let host = host?.lowercased(), ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host)
+    else { return nil }
+    return port ?? defaultPort
+  }
+}
+
 @MainActor
 protocol ResultServerStarting {
   func start(recipe: ProjectLaunchRecipe, key: String, worktreePath: String) async throws
   func validate(recipe: ProjectLaunchRecipe, key: String, worktreePath: String) throws
+  func validatePort(destination: URL, key: String, worktreePath: String) throws
   func restart(recipe: ProjectLaunchRecipe, key: String, worktreePath: String) async throws
 }
 
 extension ResultServerStarting {
   func validate(recipe: ProjectLaunchRecipe, key: String, worktreePath: String) throws {}
+  func validatePort(destination: URL, key: String, worktreePath: String) throws {}
   func restart(recipe: ProjectLaunchRecipe, key: String, worktreePath: String) async throws {
     throw ResultRecipeError.notOwned
   }
@@ -173,6 +184,11 @@ struct ResultServerStarter: ResultServerStarting {
   func validate(recipe: ProjectLaunchRecipe, key: String, worktreePath: String) throws {
     let identity = try recipeIdentity(recipe, worktreePath: worktreePath)
     try DevServerManager.shared.validateRecipe(for: key, identity: identity)
+  }
+
+  func validatePort(destination: URL, key: String, worktreePath: String) throws {
+    guard let port = destination.resultPreviewPort else { return }
+    try DevServerManager.shared.validatePreviewPort(port, for: key, worktreePath: worktreePath)
   }
 
   func start(recipe: ProjectLaunchRecipe, key: String, worktreePath: String) async throws {
@@ -187,18 +203,19 @@ struct ResultServerStarter: ResultServerStarting {
     let path = try recipe.workingPath(in: worktreePath)
     guard !recipe.executable.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ResultLaunchError.unreachable }
     let destination = try ProjectLaunchRecipe.destinationURL(recipe.destination, projectPath: path)
-    guard !destination.isFileURL, let host = destination.host,
-      ["localhost", "127.0.0.1", "::1"].contains(host.lowercased()) else {
+    guard let port = destination.resultPreviewPort else {
       throw ResultLaunchError.unsupportedDestination
     }
     return ResultServerRecipeIdentity(projectPath: path, executable: recipe.executable,
-      arguments: recipe.arguments, port: destination.port ?? (destination.scheme == "https" ? 443 : 80))
+      arguments: recipe.arguments, port: port,
+      worktreePath: worktreePath)
   }
 
   private func launch(recipe: ProjectLaunchRecipe, key: String, worktreePath: String, restart: Bool) async throws {
     let identity = try recipeIdentity(recipe, worktreePath: worktreePath)
     try await DevServerManager.shared.startRecipe(for: key, projectPath: identity.projectPath,
-      executable: identity.executable, arguments: identity.arguments, port: identity.port, restart: restart)
+      executable: identity.executable, arguments: identity.arguments, port: identity.port, restart: restart,
+      worktreePath: identity.worktreePath)
     let state: DevServerState = DevServerManager.shared.state(for: key)
     if case .failed(let error) = state {
       throw NSError(domain: "ResultLaunch", code: 1, userInfo: [NSLocalizedDescriptionKey: error])
@@ -222,12 +239,15 @@ struct ResultDestinationOpener: ResultDestinationOpening {
 /// Only inputs that change the launched process belong in this identity; a URL route does not.
 struct ResultServerRecipeIdentity: Equatable, Sendable {
   let projectPath: String
+  let worktreePath: String
   let executable: String
   let arguments: [String]
   let port: Int
 
-  init(projectPath: String, executable: String, arguments: [String], port: Int) {
+  init(projectPath: String, executable: String, arguments: [String], port: Int, worktreePath: String? = nil) {
     self.projectPath = URL(fileURLWithPath: projectPath).resolvingSymlinksInPath().standardizedFileURL.path
+    self.worktreePath = URL(fileURLWithPath: worktreePath ?? projectPath)
+      .resolvingSymlinksInPath().standardizedFileURL.path
     self.executable = executable
     self.arguments = arguments
     self.port = port
@@ -237,10 +257,12 @@ struct ResultServerRecipeIdentity: Equatable, Sendable {
 enum ResultServerRecipeAction: Equatable { case start, reuse, restart }
 enum ResultRecipeError: LocalizedError {
   case changed, notOwned
+  case portInUse(Int)
   var errorDescription: String? {
     switch self {
     case .changed: return "The saved launch settings changed. Restart the Workbench server to use them."
     case .notOwned: return "Workbench cannot restart this server. Stop or update it in the terminal, then try again."
+    case .portInUse(let port): return "Port \(port) is already in use. Stop the other preview or choose a different port in the launch recipe."
     }
   }
 }

@@ -264,39 +264,37 @@ struct SessionsActionCoordinatorTests {
 
   // MARK: - View Transcript
 
-  private func transcriptFile(_ content: String?) throws -> String {
-    let path = FileManager.default.temporaryDirectory
-      .appendingPathComponent("transcript-\(UUID().uuidString).jsonl").path
-    if let content { try Data(content.utf8).write(to: URL(fileURLWithPath: path)) }
-    return path
-  }
-
-  @Test("View Transcript reads the file in the background, then shows the sheet")
-  func openSessionFileShowsSheet() async throws {
+  @Test("View Transcript captures each session's path and provider for the conversation reader")
+  func openSessionFileShowsSheet() {
     let coordinator = SessionsActionCoordinator()
-    let path = try transcriptFile(#"{"type":"user"}"#)
-    defer { try? FileManager.default.removeItem(atPath: path) }
-    let session = CLISession(id: "s1", projectPath: "/tmp/Repo", sessionFilePath: path)
+    let claude = CLISession(id: "s1", projectPath: "/tmp/Repo", sessionFilePath: "/tmp/claude.jsonl")
+    let codex = CLISession(id: "s2", projectPath: "/tmp/Repo", sessionFilePath: "/tmp/codex.jsonl")
+    let viewModel = makeTestViewModel(providerKind: .codex)
 
-    coordinator.openSessionFile(for: session, viewModel: makeTestViewModel())
-    #expect(coordinator.sessionFileSheetItem == nil)
-    await coordinator.sessionFileTask?.value
+    coordinator.openSessionFile(for: claude, viewModel: makeTestViewModel())
+    #expect(coordinator.sessionFileSheetItem?.path == "/tmp/claude.jsonl")
+    #expect(coordinator.sessionFileSheetItem?.target.providerKind == .claude)
 
-    #expect(coordinator.sessionFileSheetItem?.content == #"{"type":"user"}"#)
-    #expect(coordinator.sessionFileSheetItem?.fileName == URL(fileURLWithPath: path).lastPathComponent)
+    coordinator.openSessionFile(for: codex, viewModel: viewModel)
+    #expect(coordinator.sessionFileSheetItem?.path == "/tmp/codex.jsonl")
+    #expect(coordinator.sessionFileSheetItem?.target.providerKind == .codex)
+    #expect(coordinator.sessionFileSheetItem?.target.name == viewModel.displayName(for: codex))
     #expect(coordinator.sessionFileError == nil)
+
+    coordinator.clearTransientPresentation()
+    #expect(coordinator.sessionFileSheetItem == nil)
   }
 
-  @Test("A missing or empty transcript shows a short error instead of nothing", arguments: [nil, ""])
-  func openSessionFileFailure(content: String?) async throws {
+  @Test("An unknown Codex transcript path shows a short error and clears the previous request")
+  func openSessionFileFailure() {
     let coordinator = SessionsActionCoordinator()
-    let path = try transcriptFile(content)
-    defer { try? FileManager.default.removeItem(atPath: path) }
-    let session = CLISession(id: "s1", projectPath: "/tmp/Repo", sessionFilePath: path)
+    let viewModel = makeTestViewModel(providerKind: .codex)
+    let previous = CLISession(id: "s1", projectPath: "/tmp/Repo", sessionFilePath: "/tmp/codex.jsonl")
+    let missing = CLISession(id: "s2", projectPath: "/tmp/Repo")
+    coordinator.openSessionFile(for: previous, viewModel: viewModel)
+    #expect(coordinator.sessionFileSheetItem != nil)
 
-    coordinator.openSessionFile(for: session, viewModel: makeTestViewModel())
-    await coordinator.sessionFileTask?.value
-
+    coordinator.openSessionFile(for: missing, viewModel: viewModel)
     #expect(coordinator.sessionFileSheetItem == nil)
     #expect(coordinator.sessionFileError == SessionsActionCoordinator.sessionFileErrorMessage)
 
@@ -308,13 +306,15 @@ struct SessionsActionCoordinatorTests {
 // MARK: - Helpers
 
 @MainActor
-private func makeTestViewModel() -> CLISessionsViewModel {
+private func makeTestViewModel(providerKind: SessionProviderKind = .claude) -> CLISessionsViewModel {
   CLISessionsViewModel(
     monitorService: CoordTestMonitorService(),
     fileWatcher: CoordTestFileWatcher(),
     searchService: nil,
-    cliConfiguration: CLICommandConfiguration(command: "claude", mode: .claude),
-    providerKind: .claude,
+    cliConfiguration: providerKind == .claude
+      ? CLICommandConfiguration(command: "claude", mode: .claude)
+      : CLICommandConfiguration(command: "codex", mode: .codex),
+    providerKind: providerKind,
     approvalNotificationService: CoordTestApprovalNotificationService()
   )
 }

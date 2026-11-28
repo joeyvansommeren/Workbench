@@ -56,7 +56,7 @@ struct ChatTranscriptLoaderTests {
   @Test("Switching to B while A is still loading never shows A's items")
   func slowPreviousLoadIsDiscarded() async {
     let reader = GatedReader()
-    await reader.set(.loaded([item("from A")]), for: "/a", hold: true)
+    await reader.set(.loaded([item("from A")], hasEarlierItems: true), for: "/a", hold: true)
     await reader.set(.loaded([item("from B")]), for: "/b")
     let loader = ChatTranscriptLoader(reader: reader)
 
@@ -83,6 +83,7 @@ struct ChatTranscriptLoaderTests {
     await grace()
     #expect(loader.items == [item("from B")])
     #expect(loader.path == "/b")
+    #expect(!loader.hasEarlierItems)
     #expect(await reader.loadCount["/a"] == 1)
   }
 
@@ -149,6 +150,60 @@ struct ChatTranscriptLoaderTests {
     loader.load(path: "/x", provider: .codex)
     await settle { !loader.items.isEmpty }
     #expect(loader.items == [item("hi")])
+  }
+
+  @Test("The earlier-history disclosure follows the active transcript")
+  func earlierHistoryFollowsPath() async {
+    let reader = GatedReader()
+    let loader = ChatTranscriptLoader(reader: reader)
+    await reader.set(.loaded([item("recent")], hasEarlierItems: true), for: "/a")
+    loader.load(path: "/a", provider: .claude)
+    await settle { loader.phase == .ready }
+    #expect(loader.hasEarlierItems)
+
+    await reader.set(.missing, for: "/a")
+    loader.load(path: "/a", provider: .claude)
+    await settle { loader.phase == .missing }
+    #expect(!loader.hasEarlierItems)
+
+    await reader.set(.loaded([item("recent again")], hasEarlierItems: true), for: "/a")
+    loader.load(path: "/a", provider: .claude)
+    await settle { loader.phase == .ready }
+    #expect(loader.hasEarlierItems)
+    loader.load(path: "/b", provider: .codex)
+    #expect(!loader.hasEarlierItems)
+  }
+
+  @Test("The session transcript sheet renders selectable native conversation text")
+  func sheetUsesNativeText() async throws {
+    let path = "/conversation-sheet"
+    let message = "The checks passed."
+    let reader = GatedReader()
+    await reader.set(.loaded([item(message)]), for: path)
+    let host = NSHostingView(rootView: SessionConversationSheet(
+      request: SessionConversationRequest(
+        path: path, target: ChatSessionTarget(name: "Review session", providerKind: .codex)),
+      reader: reader,
+      onDismiss: {}
+    ))
+    let window = BackgroundTestWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 700, height: 500),
+      styleMask: [.titled], backing: .buffered, defer: false
+    )
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    window.presentForTesting()
+    defer { window.close() }
+
+    func messageView(in parent: NSView) -> NSTextView? {
+      if let text = parent as? NSTextView, text.string == message { return text }
+      return parent.subviews.lazy.compactMap { messageView(in: $0) }.first
+    }
+
+    await settle { messageView(in: host) != nil }
+    let text = try #require(messageView(in: host))
+    #expect(text.isSelectable)
+    #expect(!text.isEditable)
   }
 
   @Test("No path means no transcript; a reload keeps shown items until new ones arrive")

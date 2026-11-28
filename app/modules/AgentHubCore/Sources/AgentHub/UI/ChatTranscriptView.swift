@@ -147,6 +147,10 @@ struct ChatTranscriptView: View {
           .accessibilityLabel(line)
         Divider()
       }
+      if loader.hasEarlierItems, loader.path == transcriptPath {
+        earlierHistory
+        Divider()
+      }
       content
       if let onSend {
         Divider()
@@ -192,6 +196,31 @@ struct ChatTranscriptView: View {
       TranscriptFileWatcher(path: transcriptPath) {
         loader.load(path: transcriptPath, provider: providerKind)
       })
+  }
+
+  private var earlierHistory: some View {
+    VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+      Text("Showing recent entries. Earlier entries are in the transcript file.")
+        .font(.secondaryDefault)
+      Button("Reveal Transcript File", action: revealTranscriptFile)
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+    }
+    .padding(.horizontal, DesignTokens.Spacing.md)
+    .padding(.vertical, DesignTokens.Spacing.sm)
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  private func revealTranscriptFile() {
+    guard let transcriptPath, loader.path == transcriptPath, loader.hasEarlierItems else { return }
+    var isDirectory = ObjCBool(false)
+    guard FileManager.default.fileExists(atPath: transcriptPath, isDirectory: &isDirectory),
+      !isDirectory.boolValue
+    else {
+      loader.load(path: transcriptPath, provider: providerKind)
+      return
+    }
+    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: transcriptPath)])
   }
 
   @ViewBuilder
@@ -557,6 +586,9 @@ private struct AssistantMessage: View {
         )
         .accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 6) {
+        Text(verbatim: providerKind.rawValue)
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(.secondary)
         // Not MarkdownUI: its layout made opening a long session freeze the app.
         ChatMarkdownText(text: text)
           .frame(maxWidth: .infinity, alignment: .leading)

@@ -46,6 +46,8 @@ struct SessionResult: Codable, Equatable, Identifiable, Sendable {
   var kind: SessionResultKind = .smallTweak
   var affectedTargets = ""
   var destination = ""
+  /// Applies to this result and its named alternatives. Older records leave it unspecified.
+  var filePathBase: ResultFilePathBase? = .recipeDirectory
   var expectedState = ""
   var versionLabel = ""
   var alternatives: [SessionResultAlternative] = []

@@ -110,13 +110,11 @@ struct SessionsPresentationModifier: ViewModifier {
       .sheet(item: $coordinator.projectDetailsSheetItem) { item in
         projectDetailsSheet(item: item)
       }
-      // Set only by `openSessionFile(for:viewModel:)`, which the new shell's
-      // tree rows call; the legacy views keep their own transcript sheets.
       .sheet(item: $coordinator.sessionFileSheetItem) { item in
-        SessionTranscriptSheetView(
-          session: item.session,
-          fileName: item.fileName,
-          content: item.content,
+        let viewModel = item.target.providerKind == .claude ? claudeViewModel : codexViewModel
+        SessionConversationSheet(
+          request: item,
+          reader: viewModel.agentHubProvider?.chatTranscriptReader ?? ChatTranscriptReader(),
           onDismiss: { coordinator.sessionFileSheetItem = nil }
         )
       }

@@ -30,6 +30,8 @@ struct SessionDetailView: View {
   @Environment(SessionDetailStateModel.self) private var stateModel
   @Environment(WorkbenchShellModel.self) private var shellModel
 
+  @State private var returnVisit: SessionReturnVisit?
+
   @AppStorage(AgentHubDefaults.selectedSidePanelProvider)
   private var selectedProviderRaw: String = "Claude"
 
@@ -68,6 +70,7 @@ struct SessionDetailView: View {
             title: viewModel(for: item.providerKind).displayName(for: item.session),
             repositories: ShellSessionItems.repositories(claude: claudeViewModel, codex: codexViewModel)
           ),
+          returnVisit: returnVisit,
           onFork: { sessionActions?.forkSession($0, targetProvider: $1) }
         )
         .id(item.id)
@@ -81,11 +84,25 @@ struct SessionDetailView: View {
       stateModel.autoOpen.start(items: items.compactMap(autoOpenItem))
     }
     .task { await workspaceViewModel.load() }
-    .task(id: visibleReadCursor(navigationModel: navigationModel)) {
-      guard let cursor = visibleReadCursor(navigationModel: navigationModel), let agentHub else { return }
-      await SessionReadVisibility.acknowledge(cursor, model: agentHub.sessionReadCursors) {
-        visibleReadCursor(navigationModel: navigationModel)
+    .onChange(of: visibleReturnVisitKey(navigationModel: navigationModel)) { _, key in
+      if returnVisit?.entry.key != key { returnVisit = nil }
+    }
+    .task(id: visibleReadTarget(navigationModel: navigationModel)) {
+      guard let target = visibleReadTarget(navigationModel: navigationModel), let agentHub else { return }
+      if target.workspaceID == nil, returnVisit?.entry.key != target.cursor.key {
+        let state = viewModel(for: target.cursor.provider).monitorStates[target.cursor.sessionID]
+        returnVisit = SessionReturnVisit(
+          entry: target.cursor, completedAtEntry: state?.turnProgress.lastCompletedAt)
       }
+      await SessionReadVisibility.acknowledge(
+        target.cursor, model: agentHub.sessionReadCursors,
+        beforeAcknowledging: { previousActivity in
+          guard target.workspaceID == nil, returnVisit?.entry.key == target.cursor.key else { return }
+          returnVisit?.observePreviousActivity(previousActivity)
+        },
+        current: {
+          visibleReadTarget(navigationModel: navigationModel) == target ? target.cursor : nil
+        })
     }
     .task(id: pendingCIFailureRequestID) { await consumeCIFailureActionRequest() }
     .onChange(of: agentHub?.globalSessionSelectionRouter.selectionRequest?.id) { _, _ in
@@ -112,13 +129,24 @@ struct SessionDetailView: View {
     }
   }
 
-  private func visibleReadCursor(navigationModel: SessionNavigationModel) -> SessionReadCursor? {
+  private func presentsSession(navigationModel: SessionNavigationModel) -> Bool {
+    shellModel.destination == .sessions
+      && navigationModel.selectedModuleLandingPath == nil
+      && navigationModel.workflowComparisonState.presentedComparison == nil
+  }
+
+  private func visibleReturnVisitKey(navigationModel: SessionNavigationModel) -> SessionReadCursorKey? {
+    guard presentsSession(navigationModel: navigationModel), navigationModel.selectedWorkspaceID == nil,
+      let item = selectedItem(navigationModel: navigationModel), !item.isPending else { return nil }
+    return SessionReadCursorKey(provider: item.providerKind, sessionID: item.session.id)
+  }
+
+  private func visibleReadTarget(navigationModel: SessionNavigationModel) -> SessionVisibleReadTarget? {
     guard SessionReadVisibility.isActive(scenePhase: scenePhase, controlActiveState: controlActiveState),
-      shellModel.destination == .sessions,
-      navigationModel.selectedModuleLandingPath == nil,
-      navigationModel.workflowComparisonState.presentedComparison == nil else { return nil }
+      presentsSession(navigationModel: navigationModel) else { return nil }
     let item: ProjectableSessionItem?
-    if let workspaceID = navigationModel.selectedWorkspaceID {
+    let workspaceID = navigationModel.selectedWorkspaceID
+    if let workspaceID {
       guard let workspace = workspaceViewModel.workspace(id: workspaceID),
         let snapshot = try? workspace.decodedSnapshot(),
         let linked = SessionReadVisibility.activeLinkedSession(snapshot) else { return nil }
@@ -126,9 +154,11 @@ struct SessionDetailView: View {
     } else {
       item = selectedItem(navigationModel: navigationModel)
     }
-    guard let item, !item.isPending,
-      let activity = viewModel(for: item.providerKind).monitorStates[item.session.id]?.lastActivityAt else { return nil }
-    return SessionReadCursor(provider: item.providerKind, sessionID: item.session.id, activity: activity)
+    guard let item, !item.isPending, let cursor = SessionReadCursor.observed(
+      provider: item.providerKind, sessionID: item.session.id,
+      state: viewModel(for: item.providerKind).monitorStates[item.session.id])
+    else { return nil }
+    return SessionVisibleReadTarget(cursor: cursor, workspaceID: workspaceID)
   }
 
   private var emptyState: some View {
@@ -326,11 +356,13 @@ private struct SessionDetailContent: View {
   let item: ProjectableSessionItem
   let viewModel: CLISessionsViewModel
   let presentation: SessionPresentation
+  let returnVisit: SessionReturnVisit?
   let onFork: (CLISession, SessionProviderKind) -> Void
 
   @Environment(\.agentHub) private var agentHub
   @Environment(\.colorScheme) private var colorScheme
   @Environment(WorkbenchShellModel.self) private var shellModel
+  @Environment(\.sessionsActionCoordinator) private var actionCoordinator
   @Environment(\.openURL) private var openURL
   @Environment(SessionDetailStateModel.self) private var stateModel
 
@@ -342,7 +374,6 @@ private struct SessionDetailContent: View {
   @State private var showingNameSheet = false
   @State private var showingFilePicker = false
   @State private var gitHubPopOut: SessionGitHubPopOut?
-  @State private var transcript: SessionTranscript?
   @State private var commitReview: CommitChangesReviewModel?
   @State private var pullRequestReview: CreatePullRequestAction?
   @State private var reviewCommitOnDismiss = false
@@ -427,6 +458,16 @@ private struct SessionDetailContent: View {
     )
   }
 
+  private var taskSummary: SessionTaskReturnPresentation? {
+    guard !item.isPending else { return nil }
+    let key = SessionReadCursorKey(provider: providerKind, sessionID: session.id)
+    return SessionTaskReturnPresentation(
+      origin: viewModel.sessionOrigins[session.id],
+      visit: returnVisit,
+      result: hubProvider?.sessionResultLibrary.records[item.id],
+      key: key, projectPath: session.projectPath)
+  }
+
   private var publicationSuggestion: SessionPublicationSuggestion? {
     guard !item.isPending, hubProvider?.pullRequestPublication != nil,
       effectiveContentMode == .terminal else { return nil }
@@ -487,6 +528,7 @@ private struct SessionDetailContent: View {
         presentation: presentation,
         progress: progress,
         onProgressAction: performProgressAction,
+        taskSummary: taskSummary,
         publicationSuggestion: publicationSuggestion,
         onPublicationAction: performPublicationAction,
         contextFraction: state?.contextWindowUsagePercentage,
@@ -591,14 +633,6 @@ private struct SessionDetailContent: View {
       }
       guard providerKind == .claude, AppleShellLaunchFlag.isEnabled else { return }
       claudeTheme = await ClaudeTUIThemeReader().currentTheme()
-    }
-    .sheet(item: $transcript) { transcript in
-      SessionTranscriptSheetView(
-        session: transcript.session,
-        fileName: transcript.fileName,
-        content: transcript.content,
-        onDismiss: { self.transcript = nil }
-      )
     }
     .sheet(isPresented: $showingNameSheet) {
       NameSessionSheet(
@@ -896,12 +930,7 @@ private struct SessionDetailContent: View {
   // MARK: - Actions
 
   private func openTranscript() {
-    guard let fileURL = viewModel.sessionFileURL(for: session),
-      let data = FileManager.default.contents(atPath: fileURL.path),
-      let content = String(data: data, encoding: .utf8),
-      !content.isEmpty
-    else { return }
-    transcript = SessionTranscript(session: session, fileName: fileURL.lastPathComponent, content: content)
+    actionCoordinator?.openSessionFile(for: session, viewModel: viewModel)
   }
 
   private func commitChanges() {
@@ -934,13 +963,6 @@ enum SessionDetailLayout {
   static var minimumWidth: CGFloat { contentMinWidth + sidePanelMinWidth }
 }
 
-private struct SessionTranscript: Identifiable {
-  let id = UUID()
-  let session: CLISession
-  let fileName: String
-  let content: String
-}
-
 private struct SessionGitHubPopOut: Identifiable {
   let id = UUID()
   let session: CLISession
@@ -971,6 +993,11 @@ private struct ClaudeThemeHintBanner: View {
 }
 
 
+struct SessionVisibleReadTarget: Equatable {
+  let cursor: SessionReadCursor
+  let workspaceID: String?
+}
+
 enum SessionReadVisibility {
   static func isActive(scenePhase: ScenePhase, controlActiveState: ControlActiveState) -> Bool {
     scenePhase == .active && controlActiveState == .key
@@ -979,10 +1006,13 @@ enum SessionReadVisibility {
   @MainActor
   static func acknowledge(
     _ cursor: SessionReadCursor, model: SessionReadCursorModel,
+    beforeAcknowledging: @MainActor (Date?) -> Void = { _ in },
     current: @MainActor () -> SessionReadCursor?,
     sleep: @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
   ) async {
     await model.load()
+    guard !Task.isCancelled, current() == cursor else { return }
+    beforeAcknowledging(model.lastSeenActivity(for: cursor.key))
     for attempt in 0..<5 {
       guard !Task.isCancelled, current() == cursor else { return }
       if await model.acknowledge(

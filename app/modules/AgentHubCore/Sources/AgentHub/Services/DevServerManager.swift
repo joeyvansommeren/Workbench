@@ -23,7 +23,7 @@ public final class DevServerManager {
   // MARK: - Singleton
 
   public static let shared = DevServerManager()
-  private init() {}
+  init() {}
 
   // MARK: - Observable State
 
@@ -37,6 +37,9 @@ public final class DevServerManager {
   private var outputPipes: [String: (stdout: Pipe, stderr: Pipe)] = [:]
   private var readinessTasks: [String: Task<Void, Never>] = [:]
   private var assignedPorts: [String: Int] = [:]
+  private var serverWorktreePaths: [String: String] = [:]
+  private var retiringProcesses: [Int: Process] = [:]
+  private var launchAttempts: [String: UUID] = [:]
   private var externalServers: Set<String> = []
   private var resultRecipes: [String: ResultServerRecipeIdentity] = [:]
 
@@ -49,9 +52,16 @@ public final class DevServerManager {
 
   /// Connects the preview to an existing dev server (e.g. one started by the agent).
   /// Does not spawn a process — just points the preview at the given URL.
-  public func connectToExistingServer(for key: String, url: URL) {
-    guard let normalizedURL = LocalhostURLNormalizer.sanitize(url) else {
+  public func connectToExistingServer(for key: String, url: URL, projectPath: String? = nil) {
+    guard let normalizedURL = LocalhostURLNormalizer.sanitize(url), let port = normalizedURL.port,
+      (1...65535).contains(port) else {
       AppLogger.devServer.warning("[DevServerManager] Ignoring invalid agent server URL for key=\(key): \(url.absoluteString)")
+      return
+    }
+    let path = projectPath.map(Self.previewPath)
+    let checkout = path.map(Self.previewWorktreePath)
+    if let checkout, portBelongsToOtherCheckout(port, from: key, worktreePath: checkout) {
+      failServer(for: key, error: ResultRecipeError.portInUse(port).localizedDescription)
       return
     }
 
@@ -61,7 +71,9 @@ public final class DevServerManager {
     }
     AppLogger.devServer.info("[DevServerManager] Connecting key=\(key) to agent's server at \(normalizedURL.absoluteString)")
     externalServers.insert(key)
-    serverProjectPaths.removeValue(forKey: key)
+    serverProjectPaths[key] = path
+    serverWorktreePaths[key] = checkout
+    assignedPorts[key] = port
     servers[key] = .ready(url: normalizedURL)
   }
 
@@ -77,25 +89,32 @@ public final class DevServerManager {
   }
 
   /// Internal overload that allows bypassing framework auto-detection (used for Storybook).
-  func startServer(for key: String, projectPath: String, forceFramework: ProjectFramework?, recipe: DetectedProject? = nil) async {
+  func startServer(for key: String, projectPath: String, forceFramework: ProjectFramework?,
+    recipe: DetectedProject? = nil, worktreePath: String? = nil, releasedPort: Int? = nil) async {
     // Guard: already in an active state
     switch servers[key] {
-    case .ready, .starting, .waitingForReady, .detecting:
+    case .ready, .starting, .waitingForReady, .detecting, .stopping:
       return
     default:
       break
     }
 
-    serverProjectPaths[key] = WorktreeModuleResolver.normalizedDirectoryPath(projectPath)
+    let attempt = UUID()
+    launchAttempts[key] = attempt
+    defer {
+      if launchAttempts[key] == attempt { launchAttempts.removeValue(forKey: key) }
+    }
+    serverProjectPaths[key] = Self.previewPath(projectPath)
     servers[key] = .detecting
 
     // 1. Detect project type (off main thread for file I/O)
-    let detected = await Task.detached { [projectPath, forceFramework, recipe] in
-      if let recipe { return recipe }
+    let (detected, checkout) = await Task.detached { [projectPath, forceFramework, recipe, worktreePath] in
+      let checkout = worktreePath.map(Self.previewPath) ?? Self.previewWorktreePath(projectPath)
+      if let recipe { return (recipe, checkout) }
       if let framework = forceFramework {
-        return DevServerManager.detectProject(at: projectPath, framework: framework)
+        return (DevServerManager.detectProject(at: projectPath, framework: framework), checkout)
       }
-      return DevServerManager.detectProject(at: projectPath)
+      return (DevServerManager.detectProject(at: projectPath), checkout)
     }.value
 
     // 2. Find executable
@@ -104,6 +123,11 @@ public final class DevServerManager {
       TerminalLauncher.findExecutable(command: command, additionalPaths: nil)
     }.value
 
+    guard launchAttempts[key] == attempt, servers[key] == .detecting else { return }
+    guard !Task.isCancelled else {
+      disposeManagedServer(for: key, finalState: .idle, logAction: "Cancelling")
+      return
+    }
     guard let executablePath else {
       servers[key] = .failed(
         error: "Could not find '\(detected.command)'. Make sure it's installed and in your PATH."
@@ -111,22 +135,30 @@ public final class DevServerManager {
       return
     }
 
-    // 3. Find available port. We only scan when the args end with a `-p`/`--port`
-    // placeholder we can fill — otherwise the dev server's bind port is fixed
-    // by its own config (e.g. an npm script that pins `-p 6006`) and scanning
-    // would just desync our tracked port from the actual one.
+    // Select and claim under the same actor turn. A different launch can reach
+    // preflight before this process has bound the port.
     let canOverridePort = detected.allowsPortInjection
-      && (detected.arguments.last == "-p" || detected.arguments.last == "--port")
-    let port: Int
-    if canOverridePort {
-      port = await Task.detached {
-        DevServerManager.findAvailablePort(preferring: detected.defaultPort)
-      }.value
-    } else {
-      port = detected.defaultPort
+      && (detected.arguments.last == "-p" || detected.arguments.last == "--port" || detected.framework == .staticHTML)
+    // A restart may reuse the port its own stopped server just released: the
+    // probe can still see that socket in TIME_WAIT.
+    let selectedPort = Self.selectPreviewPort(
+      startingAt: detected.defaultPort,
+      allowsAlternates: canOverridePort,
+      claimed: occupiedPorts(excluding: key),
+      isAvailable: { $0 == releasedPort || Self.isPortAvailable($0) }
+    )
+    guard let port = selectedPort ?? Self.fallbackPreviewPort(
+      defaultPort: detected.defaultPort, isRecipe: recipe != nil, canOverridePort: canOverridePort
+    ) else {
+      let reason = canOverridePort
+        ? "No preview port is available near \(detected.defaultPort). Stop another preview and try again."
+        : ResultRecipeError.portInUse(detected.defaultPort).localizedDescription
+      disposeManagedServer(for: key, finalState: .failed(error: reason), logAction: "Failing")
+      return
     }
 
     assignedPorts[key] = port
+    serverWorktreePaths[key] = checkout
 
     AppLogger.devServer.info(
       "[DevServerManager] Starting \(detected.framework.rawValue) server for key=\(key) at \(projectPath) on port \(port)"
@@ -169,13 +201,20 @@ public final class DevServerManager {
         )
       }
     } catch {
-      servers[key] = .failed(error: error.localizedDescription)
+      disposeManagedServer(for: key, finalState: .failed(error: error.localizedDescription), logAction: "Failing")
     }
   }
 
   /// A changed recipe needs an explicit restart. Unknown/external servers are never stopped here.
   func validateRecipe(for key: String, identity: ResultServerRecipeIdentity) throws {
     _ = try recipeAction(for: key, identity: identity, restart: false)
+    try validatePreviewPort(identity.port, for: key, worktreePath: identity.worktreePath)
+  }
+
+  func validatePreviewPort(_ port: Int, for key: String, worktreePath: String) throws {
+    if portBelongsToOtherCheckout(port, from: key, worktreePath: Self.previewWorktreePath(worktreePath)) {
+      throw ResultRecipeError.portInUse(port)
+    }
   }
 
   private func recipeAction(for key: String, identity: ResultServerRecipeIdentity,
@@ -210,28 +249,40 @@ public final class DevServerManager {
 
   /// Explicit saved recipes share the same lifecycle and managed-process registry.
   func startRecipe(for key: String, projectPath: String, executable: String, arguments: [String],
-    port: Int, restart: Bool = false) async throws {
+    port: Int, restart: Bool = false, worktreePath: String? = nil) async throws {
     let identity = ResultServerRecipeIdentity(projectPath: projectPath, executable: executable,
-      arguments: arguments, port: port)
+      arguments: arguments, port: port, worktreePath: worktreePath)
     let action = try recipeAction(for: key, identity: identity, restart: restart)
     if action == .reuse { return }
+    guard !occupiedPorts(excluding: key).contains(port),
+      (action == .restart && assignedPorts[key] == port) || Self.isPortAvailable(port)
+    else { throw ResultRecipeError.portInUse(port) }
     if action == .restart {
       let previous = processes[key]
       stopServer(for: key)
       // Let the old listener release its port before the replacement starts.
+      let attempt = UUID()
+      launchAttempts[key] = attempt
       servers[key] = .stopping
+      defer {
+        if launchAttempts[key] == attempt {
+          launchAttempts.removeValue(forKey: key)
+          if servers[key] == .stopping { servers[key] = .idle }
+        }
+      }
       for _ in 0..<30 {
         guard previous?.isRunning == true else { break }
         try await Task.sleep(for: .milliseconds(100))
       }
-      guard previous?.isRunning != true, servers[key] == .stopping,
+      guard launchAttempts[key] == attempt, previous?.isRunning != true, servers[key] == .stopping,
         !externalServers.contains(key) else { throw ResultRecipeError.notOwned }
       servers[key] = .idle
     }
     resultRecipes[key] = identity
     let recipe = DetectedProject(framework: .unknown, command: executable, arguments: arguments,
       defaultPort: port, readinessPatterns: [], allowsPortInjection: false)
-    await startServer(for: key, projectPath: projectPath, forceFramework: nil, recipe: recipe)
+    await startServer(for: key, projectPath: projectPath, forceFramework: nil, recipe: recipe,
+      worktreePath: identity.worktreePath, releasedPort: action == .restart ? port : nil)
   }
 
   /// Stops the server for a given key (session ID or project path).
@@ -240,6 +291,9 @@ public final class DevServerManager {
     if externalServers.contains(key) {
       AppLogger.devServer.info("[DevServerManager] Disconnecting from external server for key=\(key)")
       externalServers.remove(key)
+      assignedPorts.removeValue(forKey: key)
+      serverProjectPaths.removeValue(forKey: key)
+      serverWorktreePaths.removeValue(forKey: key)
       servers[key] = .idle
       return
     }
@@ -284,6 +338,8 @@ public final class DevServerManager {
     finalState: DevServerState,
     logAction: String
   ) {
+    launchAttempts.removeValue(forKey: key)
+    serverWorktreePaths.removeValue(forKey: key)
     resultRecipes.removeValue(forKey: key)
     readinessTasks[key]?.cancel()
     readinessTasks.removeValue(forKey: key)
@@ -295,6 +351,7 @@ public final class DevServerManager {
     }
     outputPipes.removeValue(forKey: key)
 
+    let port = assignedPorts.removeValue(forKey: key)
     guard let process = processes[key] else {
       servers[key] = finalState
       return
@@ -306,6 +363,7 @@ public final class DevServerManager {
     AppLogger.devServer.info("[DevServerManager] \(logAction) server for key=\(key) (PID: \(pid))")
 
     // SIGTERM to process group, then escalate
+    if let port, process.isRunning { retiringProcesses[port] = process }
     if process.isRunning, killpg(pid, SIGTERM) != 0 {
       kill(pid, SIGTERM)
     }
@@ -323,7 +381,6 @@ public final class DevServerManager {
       await TerminalProcessRegistry.shared.unregister(pid: pid)
     }
     processes.removeValue(forKey: key)
-    assignedPorts.removeValue(forKey: key)
     servers[key] = finalState
   }
 
@@ -484,31 +541,83 @@ public final class DevServerManager {
 
   // MARK: - Port Management
 
-  /// Finds an available port, preferring the given default
-  private nonisolated static func findAvailablePort(preferring preferred: Int) -> Int {
-    if isPortAvailable(preferred) { return preferred }
-    for port in (preferred + 1)...(preferred + 100) {
-      if isPortAvailable(port) { return port }
+  nonisolated static func selectPreviewPort(
+    startingAt preferred: Int,
+    allowsAlternates: Bool,
+    claimed: Set<Int>,
+    isAvailable: (Int) -> Bool
+  ) -> Int? {
+    guard (1...65535).contains(preferred) else { return nil }
+    let last = allowsAlternates ? min(preferred + 100, 65535) : preferred
+    return (preferred...last).first { !claimed.contains($0) && isAvailable($0) }
+  }
+
+  /// When no free port is found. A saved recipe pins its port, so it fails.
+  /// An auto-detected server whose port Workbench cannot inject keeps its own
+  /// default: a restart can race the old process, and servers such as Storybook
+  /// move to another port themselves and advertise it.
+  static func fallbackPreviewPort(defaultPort: Int, isRecipe: Bool, canOverridePort: Bool) -> Int? {
+    guard !isRecipe, !canOverridePort, (1...65535).contains(defaultPort) else { return nil }
+    return defaultPort
+  }
+
+  private func occupiedPorts(excluding key: String) -> Set<Int> {
+    retiringProcesses = retiringProcesses.filter { $0.value.isRunning }
+    var occupied = Set(retiringProcesses.keys)
+    for (otherKey, port) in assignedPorts where otherKey != key && holdsPort(otherKey) {
+      occupied.insert(port)
     }
-    return preferred // Fallback: try anyway
+    return occupied
+  }
+
+  private func portBelongsToOtherCheckout(_ port: Int, from key: String, worktreePath: String) -> Bool {
+    retiringProcesses[port]?.isRunning == true || assignedPorts.contains { otherKey, assignedPort in
+      otherKey != key && assignedPort == port && holdsPort(otherKey)
+        && serverWorktreePaths[otherKey] != worktreePath
+    }
+  }
+
+  private func holdsPort(_ key: String) -> Bool {
+    externalServers.contains(key) || processes[key]?.isRunning == true
+  }
+
+  private nonisolated static func previewPath(_ path: String) -> String {
+    URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+  }
+
+  private nonisolated static func previewWorktreePath(_ path: String) -> String {
+    let canonical = previewPath(path)
+    return TerminalFileOpenProjectResolver.gitRoot(containing: canonical) ?? canonical
   }
 
   private nonisolated static func isPortAvailable(_ port: Int) -> Bool {
-    let socketFD = socket(AF_INET, SOCK_STREAM, 0)
-    guard socketFD >= 0 else { return false }
-    defer { close(socketFD) }
-
+    guard (1...65535).contains(port) else { return false }
     var addr = sockaddr_in()
+    addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
     addr.sin_family = sa_family_t(AF_INET)
     addr.sin_port = UInt16(port).bigEndian
     addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+    guard canBind(&addr, family: AF_INET) else { return false }
 
-    let result = withUnsafePointer(to: &addr) {
+    // A localhost URL can resolve to either loopback address.
+    var ipv6 = sockaddr_in6()
+    ipv6.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+    ipv6.sin6_family = sa_family_t(AF_INET6)
+    ipv6.sin6_port = UInt16(port).bigEndian
+    ipv6.sin6_addr = in6addr_loopback
+    return canBind(&ipv6, family: AF_INET6)
+  }
+
+  private nonisolated static func canBind<Address>(_ address: inout Address, family: Int32) -> Bool {
+    let socketFD = socket(family, SOCK_STREAM, 0)
+    guard socketFD >= 0 else { return family == AF_INET6 && errno == EAFNOSUPPORT }
+    defer { close(socketFD) }
+    let result = withUnsafePointer(to: &address) {
       $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-        bind(socketFD, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+        bind(socketFD, $0, socklen_t(MemoryLayout<Address>.size))
       }
     }
-    return result == 0
+    return result == 0 || (family == AF_INET6 && errno == EADDRNOTAVAIL)
   }
 
   // MARK: - Process Spawning
@@ -587,6 +696,7 @@ public final class DevServerManager {
     // to avoid race conditions with fast-starting servers (e.g. python http.server)
     setupReadinessHandlers(
       key: key,
+      process: process,
       port: port,
       patterns: detected.readinessPatterns
     )
@@ -599,16 +709,18 @@ public final class DevServerManager {
 
   private func setupReadinessHandlers(
     key: String,
+    process: Process,
     port: Int,
     patterns: [String]
   ) {
     guard let pipes = outputPipes[key] else { return }
 
-    let handler: @Sendable (FileHandle) -> Void = { [weak self] handle in
+    let handler: @Sendable (FileHandle) -> Void = { [weak self, weak process] handle in
       let data = handle.availableData
       guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
-      Task { @MainActor [weak self] in
-        self?.handleServerOutput(text, key: key, port: port, patterns: patterns)
+      Task { @MainActor [weak self, weak process] in
+        guard let self, let process, self.processes[key] === process else { return }
+        self.handleServerOutput(text, key: key, port: port, patterns: patterns)
       }
     }
 
@@ -667,6 +779,13 @@ public final class DevServerManager {
     for pattern in patterns {
       if lowered.contains(pattern.lowercased()) {
         let url = extractURL(from: text) ?? URL(string: "http://localhost:\(port)")!
+        if let advertisedPort = url.port, advertisedPort != port {
+          guard !occupiedPorts(excluding: key).contains(advertisedPort) else {
+            failServer(for: key, error: ResultRecipeError.portInUse(advertisedPort).localizedDescription)
+            return
+          }
+          assignedPorts[key] = advertisedPort
+        }
         AppLogger.devServer.info("[DevServerManager] Server ready for key=\(key) at \(url.absoluteString)")
         servers[key] = .ready(url: url)
         cleanupPipeHandlers(for: key)

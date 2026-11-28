@@ -98,6 +98,7 @@ struct SessionResultViewModelTests {
       repositoryPath: "/tmp/main", destination: "http://localhost:3000/new")
     await store.setFailAtomicSave(true)
     #expect(!(await model.save(edited, recipe: newRecipe, library: library)))
+    #expect(model.editorSaveError == "Could not save. Check the paths and try again.")
     #expect(model.recipe == oldRecipe)
     #expect(library.records[original.id]?.summary == "Previous")
     #expect(await store.recipe == oldRecipe)
@@ -193,6 +194,7 @@ private final class ResultTestServer: ResultServerStarting {
   var restarts: [(ProjectLaunchRecipe, String, String)] = []
   var active: ResultServerRecipeIdentity?
   var ownsProcess = true
+  var portClaims: [Int?] = []
   func validate(recipe: ProjectLaunchRecipe, key: String, worktreePath: String) throws {
     guard let active else { return }
     let target = try ProjectLaunchRecipe.destinationURL(recipe.destination, projectPath: worktreePath)
@@ -200,6 +202,9 @@ private final class ResultTestServer: ResultServerStarting {
       executable: recipe.executable, arguments: recipe.arguments, port: target.port ?? 80)
     _ = try DevServerManager.resultRecipeAction(state: .waitingForReady, active: active,
       requested: requested, ownsProcess: ownsProcess, restart: false)
+  }
+  func validatePort(destination: URL, key: String, worktreePath: String) throws {
+    if !portClaims.isEmpty, let port = portClaims.removeFirst() { throw ResultRecipeError.portInUse(port) }
   }
   func restart(recipe: ProjectLaunchRecipe, key: String, worktreePath: String) async throws {
     guard ownsProcess else { throw ResultRecipeError.notOwned }
@@ -220,6 +225,45 @@ private final class ResultTestOpener: ResultDestinationOpening {
 
 @MainActor
 struct ResultLaunchViewModelTests {
+  @Test func rechecksPortOwnershipAfterHealthyResponse() async throws {
+    let store = ResultTestStore()
+    await store.saveProjectLaunchRecipe(ProjectLaunchRecipe(repositoryPath: "/tmp/main", executable: "bun",
+      arguments: ["dev"], destination: "http://localhost:3000/"))
+    let health = ResultTestHealth([true])
+    let server = ResultTestServer()
+    server.portClaims = [nil, 3000]
+    let opener = ResultTestOpener()
+    let model = SessionResultViewModel(recipeStore: store, sourceService: ResultTestSource(identity: "source"),
+      health: health, server: server, opener: opener)
+    let result = SessionResult(provider: .codex, sessionID: "s", projectPath: "/tmp/work")
+
+    await model.open(result: result)
+
+    #expect(await health.requested.count == 1)
+    #expect(model.error == ResultRecipeError.portInUse(3000).localizedDescription)
+    #expect(opener.urls.isEmpty)
+    #expect(server.launches.isEmpty)
+  }
+
+  @Test(arguments: [false, true])
+  func refusesAClaimedLoopbackResultWithoutRecipe(claimedDuringProbe: Bool) async {
+    let health = ResultTestHealth([true])
+    let server = ResultTestServer()
+    server.portClaims = claimedDuringProbe ? [nil, 3000] : [3000]
+    let opener = ResultTestOpener()
+    let model = SessionResultViewModel(recipeStore: nil, sourceService: ResultTestSource(identity: "source"),
+      health: health, server: server, opener: opener)
+    var result = SessionResult(provider: .codex, sessionID: "s", projectPath: "/tmp/work")
+    result.destination = "http://localhost:3000/profile"
+
+    await model.open(result: result)
+
+    #expect(await health.requested.count == (claimedDuringProbe ? 1 : 0))
+    #expect(model.error == ResultRecipeError.portInUse(3000).localizedDescription)
+    #expect(opener.urls.isEmpty)
+    #expect(server.launches.isEmpty)
+  }
+
   @Test func changedRecipeOffersExplicitRestartEvenWhenOldDestinationIsReachable() async throws {
     let store = ResultTestStore()
     let recipe = ProjectLaunchRecipe(repositoryPath: "/tmp/main", executable: "bun", arguments: ["new-dev"],
@@ -429,6 +473,160 @@ struct LaunchRecipeRecoveryTests {
     await model.open(result: SessionResult(provider: .codex, sessionID: "s", projectPath: root.path))
     #expect(opener.urls.map(\.path) == [file.resolvingSymlinksInPath().path])
     #expect(model.error == nil)
+  }
+
+  @Test(arguments: [false, true])
+  func unmarkedSavedResultOpensTheOnlyExistingFile(useWorkingDirectory: Bool) async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let working = root.appendingPathComponent("web")
+    try FileManager.default.createDirectory(at: working, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = (useWorkingDirectory ? working : root).appendingPathComponent("result.html")
+    try Data().write(to: file)
+    let store = ResultTestStore()
+    await store.saveProjectLaunchRecipe(ProjectLaunchRecipe(repositoryPath: "/tmp/main", workingSubdirectory: "web"))
+    let opener = ResultTestOpener()
+    let model = SessionResultViewModel(recipeStore: store, sourceService: ResultTestSource(identity: "source"),
+      opener: opener)
+    var result = SessionResult(provider: .codex, sessionID: "s", projectPath: root.path)
+    result.destination = "result.html"
+    result.filePathBase = nil
+    await model.open(result: result)
+    #expect(opener.urls.map(\.path) == [file.resolvingSymlinksInPath().path])
+    #expect(model.error == nil)
+  }
+
+  @Test func unmarkedRecipeCanRecoverARootFileWhenTheOtherCandidateEscapes() async throws {
+    let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let root = fixture.appendingPathComponent("worktree")
+    let working = root.appendingPathComponent("web")
+    try FileManager.default.createDirectory(at: working, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: fixture) }
+    let rootFile = root.appendingPathComponent("result.html")
+    let outsideFile = fixture.appendingPathComponent("outside.html")
+    try Data().write(to: rootFile)
+    try Data().write(to: outsideFile)
+    try FileManager.default.createSymbolicLink(
+      at: working.appendingPathComponent("result.html"), withDestinationURL: outsideFile)
+
+    let store = ResultTestStore()
+    let library = SessionResultLibrary(store: store)
+    let opener = ResultTestOpener()
+    let model = SessionResultViewModel(recipeStore: store, sourceService: ResultTestSource(identity: "source"),
+      opener: opener)
+    let result = SessionResult(provider: .codex, sessionID: "s", projectPath: root.path)
+    var recipe = ProjectLaunchRecipe(repositoryPath: "/tmp/main", workingSubdirectory: "web", destination: "result.html")
+    recipe.filePathBase = nil
+    #expect(await model.save(result, recipe: recipe, library: library))
+
+    await model.open(result: result)
+    #expect(opener.urls.map(\.path) == [rootFile.resolvingSymlinksInPath().path])
+    #expect(model.error == nil)
+
+    recipe.filePathBase = .recipeDirectory
+    #expect(!(await model.save(result, recipe: recipe, library: library)))
+    try FileManager.default.removeItem(at: rootFile)
+    await model.open(result: result)
+    #expect(model.error == ResultLaunchError.outsideWorkspace.localizedDescription)
+    #expect(opener.urls.count == 1)
+  }
+
+  @Test func ambiguousRecipeAndAlternativeWaitForAnExplicitSavedChoice() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let working = root.appendingPathComponent("web")
+    try FileManager.default.createDirectory(at: working, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let rootFile = root.appendingPathComponent("result.html")
+    let workingFile = working.appendingPathComponent("result.html")
+    try Data("root".utf8).write(to: rootFile)
+    try Data("web".utf8).write(to: workingFile)
+    let store = ResultTestStore()
+    var recipe = ProjectLaunchRecipe(repositoryPath: "/tmp/main", workingSubdirectory: "web", destination: "result.html")
+    recipe.filePathBase = nil
+    await store.saveProjectLaunchRecipe(recipe)
+    let library = SessionResultLibrary(store: store)
+    let opener = ResultTestOpener()
+    let model = SessionResultViewModel(recipeStore: store, sourceService: ResultTestSource(identity: "source"),
+      opener: opener)
+    var result = SessionResult(provider: .codex, sessionID: "s", projectPath: root.path)
+    result.kind = .prototype
+    result.filePathBase = nil
+    result.alternatives = [SessionResultAlternative(name: "Version A", destination: "result.html")]
+    let alternative = try #require(result.alternatives.first?.destination)
+
+    await model.open(result: result)
+    #expect(model.error == ResultLaunchError.ambiguousFilePath.localizedDescription)
+    await model.open(result: result, destination: alternative)
+    #expect(model.error == ResultLaunchError.ambiguousFilePath.localizedDescription)
+    #expect(opener.urls.isEmpty)
+    #expect(!(await model.save(result, recipe: recipe, library: library)))
+    #expect(model.error == ResultLaunchError.ambiguousFilePath.localizedDescription)
+    #expect(model.editorSaveError == ResultLaunchError.ambiguousFilePath.localizedDescription)
+
+    recipe.filePathBase = .worktreeRoot
+    result.filePathBase = .recipeDirectory
+    #expect(await model.save(result, recipe: recipe, library: library))
+    let saved = try #require(library.records[result.id])
+    await model.open(result: saved)
+    await model.open(result: saved, destination: alternative)
+    #expect(opener.urls.map(\.path) == [rootFile, workingFile].map { $0.resolvingSymlinksInPath().path })
+    #expect(model.error == nil)
+  }
+
+  @Test(arguments: [false, true], [false, true])
+  func ambiguousResultPathCannotBeSaved(
+    isAlternative: Bool, hasSavedRecipe: Bool
+  ) async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let working = root.appendingPathComponent("web")
+    try FileManager.default.createDirectory(at: working, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let rootFile = root.appendingPathComponent("result.html")
+    try Data().write(to: rootFile)
+    try Data().write(to: working.appendingPathComponent("result.html"))
+
+    let store = ResultTestStore()
+    let library = SessionResultLibrary(store: store)
+    let recipe = ProjectLaunchRecipe(repositoryPath: "/tmp/main", workingSubdirectory: "web")
+    if hasSavedRecipe { await store.saveProjectLaunchRecipe(recipe) }
+    let newRecipe = hasSavedRecipe ? nil : recipe
+    let opener = ResultTestOpener()
+    let model = SessionResultViewModel(recipeStore: store, sourceService: ResultTestSource(identity: "source"),
+      opener: opener)
+    var result = SessionResult(provider: .codex, sessionID: "s", projectPath: root.path)
+    result.filePathBase = nil
+    result.destination = "result.html"
+    if isAlternative {
+      result.kind = .prototype
+      result.destination = "https://example.com/result"
+      result.alternatives = [SessionResultAlternative(name: "Version A", destination: "result.html")]
+    }
+
+    #expect(!(await model.save(result, recipe: newRecipe, library: library)))
+    #expect(model.editorSaveError == ResultLaunchError.ambiguousFilePath.localizedDescription)
+    #expect(library.records[result.id] == nil)
+    #expect(await store.results.isEmpty)
+
+    result.filePathBase = .worktreeRoot
+    #expect(await model.save(result, recipe: newRecipe, library: library))
+    let saved = try #require(library.records[result.id])
+    await model.open(result: saved, destination: saved.alternatives.first?.destination)
+    #expect(opener.urls.map(\.path) == [rootFile.resolvingSymlinksInPath().path])
+    #expect(model.error == nil)
+  }
+
+  @Test func relativeNativeResultCanBeSavedBeforeTheBuildExists() async {
+    let store = ResultTestStore()
+    let library = SessionResultLibrary(store: store)
+    let model = SessionResultViewModel(recipeStore: store, sourceService: ResultTestSource(identity: "source"))
+    let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+    var result = SessionResult(provider: .codex, sessionID: "s", projectPath: path)
+    result.kind = .native
+    result.destination = "build/Example.app"
+    result.filePathBase = nil
+
+    #expect(await model.save(result, recipe: nil, library: library))
+    #expect(library.records[result.id]?.destination == "build/Example.app")
   }
 
   @Test func failedRecipeLoadClearsCachedRecipeAndDoesNotLaunch() async {
