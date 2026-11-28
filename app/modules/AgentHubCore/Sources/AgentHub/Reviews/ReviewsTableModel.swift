@@ -179,7 +179,7 @@ enum ReviewsTableRows {
   private static func textValue(_ row: GitHubReviewTableRow, column: ReviewsTableColumn) -> String? {
     switch column {
     case .title: return row.title
-    case .status: return ReviewsTableRowPresentation.projectStatus(for: row.pullRequest).shown
+    case .status: return ReviewsTableRowPresentation.projectStatus(for: row.pullRequest).shown ?? ""
     case .repository: return row.repository
     case .author: return row.author
     case .session: return row.sessionSortValue
