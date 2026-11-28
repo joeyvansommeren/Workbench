@@ -154,17 +154,26 @@ private final class ResultHealthProbe: NSObject, URLSessionDataDelegate, @unchec
   }
 }
 
+extension URL {
+  var resultPreviewPort: Int? {
+    guard let scheme = scheme?.lowercased(), let defaultPort = ["http": 80, "https": 443][scheme],
+      let host = host?.lowercased(), ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host)
+    else { return nil }
+    return port ?? defaultPort
+  }
+}
+
 @MainActor
 protocol ResultServerStarting {
   func start(recipe: ProjectLaunchRecipe, key: String, worktreePath: String) async throws
   func validate(recipe: ProjectLaunchRecipe, key: String, worktreePath: String) throws
-  func validatePort(recipe: ProjectLaunchRecipe, key: String, worktreePath: String) throws
+  func validatePort(destination: URL, key: String, worktreePath: String) throws
   func restart(recipe: ProjectLaunchRecipe, key: String, worktreePath: String) async throws
 }
 
 extension ResultServerStarting {
   func validate(recipe: ProjectLaunchRecipe, key: String, worktreePath: String) throws {}
-  func validatePort(recipe: ProjectLaunchRecipe, key: String, worktreePath: String) throws {}
+  func validatePort(destination: URL, key: String, worktreePath: String) throws {}
   func restart(recipe: ProjectLaunchRecipe, key: String, worktreePath: String) async throws {
     throw ResultRecipeError.notOwned
   }
@@ -177,9 +186,9 @@ struct ResultServerStarter: ResultServerStarting {
     try DevServerManager.shared.validateRecipe(for: key, identity: identity)
   }
 
-  func validatePort(recipe: ProjectLaunchRecipe, key: String, worktreePath: String) throws {
-    let identity = try recipeIdentity(recipe, worktreePath: worktreePath)
-    try DevServerManager.shared.validateRecipePort(for: key, identity: identity)
+  func validatePort(destination: URL, key: String, worktreePath: String) throws {
+    guard let port = destination.resultPreviewPort else { return }
+    try DevServerManager.shared.validatePreviewPort(port, for: key, worktreePath: worktreePath)
   }
 
   func start(recipe: ProjectLaunchRecipe, key: String, worktreePath: String) async throws {
@@ -194,12 +203,11 @@ struct ResultServerStarter: ResultServerStarting {
     let path = try recipe.workingPath(in: worktreePath)
     guard !recipe.executable.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ResultLaunchError.unreachable }
     let destination = try ProjectLaunchRecipe.destinationURL(recipe.destination, projectPath: path)
-    guard !destination.isFileURL, let host = destination.host,
-      ["localhost", "127.0.0.1", "::1"].contains(host.lowercased()) else {
+    guard let port = destination.resultPreviewPort else {
       throw ResultLaunchError.unsupportedDestination
     }
     return ResultServerRecipeIdentity(projectPath: path, executable: recipe.executable,
-      arguments: recipe.arguments, port: destination.port ?? (destination.scheme == "https" ? 443 : 80),
+      arguments: recipe.arguments, port: port,
       worktreePath: worktreePath)
   }
 

@@ -203,12 +203,12 @@ public final class DevServerManager {
   /// A changed recipe needs an explicit restart. Unknown/external servers are never stopped here.
   func validateRecipe(for key: String, identity: ResultServerRecipeIdentity) throws {
     _ = try recipeAction(for: key, identity: identity, restart: false)
-    try validateRecipePort(for: key, identity: identity)
+    try validatePreviewPort(identity.port, for: key, worktreePath: identity.worktreePath)
   }
 
-  func validateRecipePort(for key: String, identity: ResultServerRecipeIdentity) throws {
-    if portBelongsToOtherCheckout(identity.port, from: key, worktreePath: identity.worktreePath) {
-      throw ResultRecipeError.portInUse(identity.port)
+  func validatePreviewPort(_ port: Int, for key: String, worktreePath: String) throws {
+    if portBelongsToOtherCheckout(port, from: key, worktreePath: Self.previewWorktreePath(worktreePath)) {
+      throw ResultRecipeError.portInUse(port)
     }
   }
 

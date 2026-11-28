@@ -160,11 +160,11 @@ final class SessionResultViewModel {
       var launchRecipe = recipe
       launchRecipe?.destination = url.absoluteString
       let localRecipe: ProjectLaunchRecipe? = launchRecipe.flatMap { recipe in
-        guard !recipe.executable.isEmpty,
-          ["localhost", "127.0.0.1", "::1"].contains(url.host?.lowercased() ?? "") else { return nil }
+        guard !recipe.executable.isEmpty, url.resultPreviewPort != nil else { return nil }
         return recipe
       }
       let serverKey = result.id + ":result"
+      try server.validatePort(destination: url, key: serverKey, worktreePath: root)
       if let localRecipe {
         if restart {
           try await server.restart(recipe: localRecipe, key: serverKey, worktreePath: root)
@@ -198,10 +198,8 @@ final class SessionResultViewModel {
         }
       }
       try Task.checkCancellation()
-      if let localRecipe {
-        // Another preview may have claimed the port during the health probe.
-        try server.validatePort(recipe: localRecipe, key: serverKey, worktreePath: root)
-      }
+      // Another preview may have claimed the port during the health probe.
+      try server.validatePort(destination: url, key: serverKey, worktreePath: root)
       guard opener.open(url) else { throw ResultLaunchError.unsupportedDestination }
       launchMessage = "Opened the requested destination. Check the version and starting state."
       error = nil
