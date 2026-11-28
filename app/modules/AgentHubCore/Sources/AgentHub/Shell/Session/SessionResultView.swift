@@ -16,6 +16,8 @@ struct SessionResultView: View {
   @State private var showingFinish = false
   @State private var refreshingEvidence = false
   @State private var correction = ""
+  @State private var correctionContext: SessionResultFeedbackContext?
+  @State private var feedbackReview: SessionResultFeedbackReview?
   @State private var alternativeID: UUID?
 
   init(session: CLISession, provider: SessionProviderKind, agentHub: AgentHubProvider,
@@ -57,6 +59,9 @@ struct SessionResultView: View {
   private var draft: SessionResult {
     SessionResultDraft.make(provider: provider, sessionID: session.id, projectPath: session.projectPath,
       state: sessionViewModel.monitorStates[session.id], recipe: model.recipe)
+  }
+  private var feedbackContext: SessionResultFeedbackContext? {
+    result.flatMap { SessionResultFeedbackContext(result: $0, alternativeID: alternativeID, recipe: model.recipe) }
   }
 
   var body: some View {
@@ -103,6 +108,7 @@ struct SessionResultView: View {
     }
     .background(Color.wbSurfaceContent)
     .task(id: [key, session.projectPath, session.branchName ?? ""]) {
+      feedbackReview = nil
       model.invalidateSource()
       await library.load()
       guard !Task.isCancelled else { return }
@@ -124,6 +130,15 @@ struct SessionResultView: View {
       if let agentHub {
         FinishSummarySheet(session: session, provider: provider,
           acceptance: result?.acceptance(comparedTo: model.source?.identity), agentHub: agentHub)
+      }
+    }
+    .sheet(item: $feedbackReview) { review in
+      SessionResultFeedbackSheet(review: review) { message in
+        guard review.context == feedbackContext else {
+          return "The saved result or destination changed. Reopen feedback for the current result."
+        }
+        NSPasteboard.general.clearContents()
+        return NSPasteboard.general.setString(message, forType: .string) ? nil : "Could not copy feedback. Try again."
       }
     }
   }
@@ -291,20 +306,28 @@ struct SessionResultView: View {
         Text("Changes requested").font(.headline)
         Text(result.correction)
       }
-      TextField("Correction for this result", text: $correction, axis: .vertical).lineLimit(2...5)
+      TextField("Correction for this result", text: Binding(
+        get: { correction },
+        set: {
+          correction = $0
+          correctionContext = feedbackContext
+        }), axis: .vertical)
+        .lineLimit(2...5)
       VStack(alignment: .leading, spacing: 10) {
         Button("Save correction") {
           Task { await model.decide(.changesRequested, result: result, correction: correction, library: library) }
         }.disabled(correction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        Button("Copy correction") {
-          NSPasteboard.general.clearContents()
-          NSPasteboard.general.setString("Result \(result.revision): \(result.destination)\n\(correction)", forType: .string)
-        }.disabled(correction.isEmpty)
+        Button("Review feedback…") {
+          guard let feedbackContext else { return }
+          let initialItem = correctionContext == feedbackContext
+            ? SessionResultFeedbackItem(text: correction) : nil
+          feedbackReview = SessionResultFeedbackReview(context: feedbackContext, initialItem: initialItem)
+        }.disabled(feedbackContext == nil)
         Button("Accept recorded result") {
           Task { await model.decide(.accepted, result: result, library: library) }
         }.disabled(result.freshness(comparedTo: model.source?.identity) == .stale)
       }
-      Text("Corrections stay here until you send them to the agent.").font(.caption).foregroundStyle(.secondary)
+      Text("Review and copy feedback to paste into this session’s terminal.").font(.caption).foregroundStyle(.secondary)
     }
   }
 }
