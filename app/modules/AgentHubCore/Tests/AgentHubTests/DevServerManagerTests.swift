@@ -187,7 +187,7 @@ struct DevServerManagerTests {
 
   @Test("A saved preview cannot open or launch on a second checkout's claimed port")
   func recipeRefusesOtherCheckoutPort() async throws {
-    let manager = DevServerManager()
+    let manager = DevServerManager(portIsAvailable: { _ in false })
     let url = try #require(URL(string: "http://localhost:3000"))
     manager.connectToExistingServer(for: "worktree-a", url: url, projectPath: "/tmp/preview-a")
     let other = ResultServerRecipeIdentity(projectPath: "/tmp/preview-b", executable: "npm",
@@ -214,7 +214,7 @@ struct DevServerManagerTests {
 
   @Test("Connecting the same port from another checkout shows a collision")
   func attachingPortKeepsOriginalCheckout() throws {
-    let manager = DevServerManager()
+    let manager = DevServerManager(portIsAvailable: { _ in false })
     let url = try #require(URL(string: "http://localhost:3000"))
     manager.connectToExistingServer(for: "first", url: url, projectPath: "/tmp/preview-a")
     manager.connectToExistingServer(for: "other", url: url, projectPath: "/tmp/preview-b")
@@ -224,9 +224,43 @@ struct DevServerManagerTests {
     #expect(manager.state(for: "shared") == .ready(url: url))
   }
 
+  @Test("A released external claim cannot return without an explicit attachment")
+  func releasedExternalPortIsReusable() throws {
+    let port = 3000
+    var portIsAvailable = false
+    let manager = DevServerManager(portIsAvailable: { _ in portIsAvailable })
+    let url = try #require(URL(string: "http://localhost:\(port)"))
+    let firstPath = "/tmp/preview-a"
+    let secondPath = "/tmp/preview-b"
+    manager.connectToExistingServer(for: "first", url: url, projectPath: firstPath)
+
+    #expect(throws: ResultRecipeError.self) {
+      try manager.validatePreviewPort(port, for: "second", worktreePath: secondPath)
+    }
+    portIsAvailable = true
+    try manager.validatePreviewPort(port, for: "second", worktreePath: secondPath)
+    #expect(!manager.isExternalServer(for: "first"))
+    #expect(manager.state(for: "first") == .failed(
+      error: "The agent’s preview server is no longer listening on port \(port)."))
+
+    // A new listener must not restore the old checkout's claim.
+    portIsAvailable = false
+    manager.connectToExistingServer(for: "second", url: url, projectPath: secondPath)
+    #expect(manager.state(for: "second") == .ready(url: url))
+    #expect(throws: ResultRecipeError.self) {
+      try manager.validatePreviewPort(port, for: "first", worktreePath: firstPath)
+    }
+
+    manager.stopServer(for: "second")
+    manager.connectToExistingServer(for: "first", url: url, projectPath: firstPath)
+    #expect(throws: ResultRecipeError.self) {
+      try manager.validatePreviewPort(port, for: "second", worktreePath: secondPath)
+    }
+  }
+
   @Test("Preview sessions at a worktree root and its launch subdirectory share a port claim")
   func checkoutClaimUsesGitRoot() throws {
-    let manager = DevServerManager()
+    let manager = DevServerManager(portIsAvailable: { _ in false })
     let url = try #require(URL(string: "http://localhost:3000"))
     let root = try makeProjectFixture(packageJSON: "{}")
     defer { try? FileManager.default.removeItem(at: root) }

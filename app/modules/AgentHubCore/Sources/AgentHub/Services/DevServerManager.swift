@@ -23,7 +23,11 @@ public final class DevServerManager {
   // MARK: - Singleton
 
   public static let shared = DevServerManager()
-  init() {}
+  private let portIsAvailable: (Int) -> Bool
+
+  init(portIsAvailable: @escaping (Int) -> Bool = DevServerManager.isPortAvailable) {
+    self.portIsAvailable = portIsAvailable
+  }
 
   // MARK: - Observable State
 
@@ -145,7 +149,7 @@ public final class DevServerManager {
       startingAt: detected.defaultPort,
       allowsAlternates: canOverridePort,
       claimed: occupiedPorts(excluding: key),
-      isAvailable: { $0 == releasedPort || Self.isPortAvailable($0) }
+      isAvailable: { $0 == releasedPort || portIsAvailable($0) }
     )
     guard let port = selectedPort ?? Self.fallbackPreviewPort(
       defaultPort: detected.defaultPort, isRecipe: recipe != nil, canOverridePort: canOverridePort
@@ -255,7 +259,7 @@ public final class DevServerManager {
     let action = try recipeAction(for: key, identity: identity, restart: restart)
     if action == .reuse { return }
     guard !occupiedPorts(excluding: key).contains(port),
-      (action == .restart && assignedPorts[key] == port) || Self.isPortAvailable(port)
+      (action == .restart && assignedPorts[key] == port) || portIsAvailable(port)
     else { throw ResultRecipeError.portInUse(port) }
     if action == .restart {
       let previous = processes[key]
@@ -563,6 +567,7 @@ public final class DevServerManager {
 
   private func occupiedPorts(excluding key: String) -> Set<Int> {
     retiringProcesses = retiringProcesses.filter { $0.value.isRunning }
+    releaseAvailableExternalPorts()
     var occupied = Set(retiringProcesses.keys)
     for (otherKey, port) in assignedPorts where otherKey != key && holdsPort(otherKey) {
       occupied.insert(port)
@@ -571,9 +576,25 @@ public final class DevServerManager {
   }
 
   private func portBelongsToOtherCheckout(_ port: Int, from key: String, worktreePath: String) -> Bool {
-    retiringProcesses[port]?.isRunning == true || assignedPorts.contains { otherKey, assignedPort in
+    if retiringProcesses[port]?.isRunning == true { return true }
+    releaseAvailableExternalPorts(matching: port)
+    return assignedPorts.contains { otherKey, assignedPort in
       otherKey != key && assignedPort == port && holdsPort(otherKey)
         && serverWorktreePaths[otherKey] != worktreePath
+    }
+  }
+
+  /// A bindable port can no longer be reserved by a previously attached server.
+  /// Clear the preview URL too, before it can reload a different checkout on
+  /// the now reusable port.
+  private func releaseAvailableExternalPorts(matching port: Int? = nil) {
+    let claims = assignedPorts.filter { key, assignedPort in
+      (port == nil || assignedPort == port) && externalServers.contains(key)
+        && processes[key]?.isRunning != true
+    }
+    let available = Set(claims.values).filter(portIsAvailable)
+    for (key, claimedPort) in claims where available.contains(claimedPort) {
+      failServer(for: key, error: "The agent’s preview server is no longer listening on port \(claimedPort).")
     }
   }
 
