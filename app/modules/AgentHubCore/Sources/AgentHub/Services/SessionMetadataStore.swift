@@ -19,6 +19,7 @@ public actor SessionMetadataStore: TerminalWorkspaceStoreProtocol, AgentWorkspac
   // MARK: - Properties
 
   enum MigrationID {
+    static let createRepositorySections = "v27_create_repository_sections"
     static let addPullRequestPublications = "v26_add_pull_request_publications"
     static let createLinearQueueTransitions = "v25_create_linear_queue_transitions"
     static let addOrchestratorAllocationDisposition = "v24_add_orchestrator_allocation_disposition"
@@ -85,6 +86,7 @@ public actor SessionMetadataStore: TerminalWorkspaceStoreProtocol, AgentWorkspac
     MigrationID.addOrchestratorAllocationDisposition,
     MigrationID.createLinearQueueTransitions,
     MigrationID.addPullRequestPublications,
+    MigrationID.createRepositorySections,
   ]
 
   let dbQueue: DatabaseQueue
@@ -569,6 +571,18 @@ public actor SessionMetadataStore: TerminalWorkspaceStoreProtocol, AgentWorkspac
         table.column("provider", .text).notNull()
         table.column("phase", .text).notNull()
         table.uniqueKey(["host", "owner", "repository", "branch"])
+      }
+    }
+    migrator.registerMigration(MigrationID.createRepositorySections) { database in
+      try database.create(table: "sidebar_repository_sections") { table in
+        table.column("id", .text).notNull().primaryKey()
+        table.column("name", .text).notNull()
+        table.column("position", .integer).notNull()
+      }
+      try database.create(table: "sidebar_repository_section_memberships") { table in
+        table.column("repositoryRoot", .text).notNull().primaryKey()
+        table.column("sectionID", .text).notNull()
+          .references("sidebar_repository_sections", onDelete: .cascade).indexed()
       }
     }
     return migrator
