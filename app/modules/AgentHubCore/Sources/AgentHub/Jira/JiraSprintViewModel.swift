@@ -187,6 +187,24 @@ public final class JiraSprintViewModel {
   public var selectedBoard: JiraBoard? { boards.first { $0.id == selectedBoardID } }
   public var selectedSprint: JiraSprint? { sprints.first { $0.id == selectedSprintID } }
 
+  func queuePreviewScope(for column: String) -> JiraQueuePreviewScope? {
+    guard let account, let board = selectedBoard, let sprint = selectedSprint else { return nil }
+    let columnTickets = sprintTickets.filter { $0.status == column }
+    let statusIDs = columnTickets.compactMap(\.statusID)
+    guard statusIDs.count == columnTickets.count,
+      columnTickets.allSatisfy({ $0.statusCategory == "new" })
+    else { return nil }
+    return JiraQueuePreviewScope(account: account, board: board, sprint: sprint, column: column,
+      statusIDs: Set(statusIDs))
+  }
+
+  func loadQueuePreview(_ scope: JiraQueuePreviewScope) async throws -> JiraQueuePreview {
+    guard queuePreviewScope(for: scope.column) == scope else { throw JiraQueuePreviewError.scopeChanged }
+    let preview = try await JiraQueuePreview.load(scope: scope, using: service)
+    guard queuePreviewScope(for: scope.column) == scope else { throw JiraQueuePreviewError.scopeChanged }
+    return preview
+  }
+
   public var selectedTicket: JiraTicketSnapshot? {
     if let ticketDetail, ticketDetail.key == selectedTicketKey { return ticketDetail }
     return sprintTickets.first { $0.key == selectedTicketKey }

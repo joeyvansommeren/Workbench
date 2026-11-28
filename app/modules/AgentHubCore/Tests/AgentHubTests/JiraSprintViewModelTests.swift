@@ -33,6 +33,26 @@ struct JiraSprintViewModelTests {
     #expect(viewModel.columns[0].tickets.map(\.key) == ["XFA-1", "XFA-4"])
   }
 
+  @Test("Queue preview uses all known To do status IDs even when a board filter hides the tickets")
+  func createsQueuePreviewScope() async throws {
+    let service = MockJiraSprintService(tickets: [
+      JiraTicketSnapshot(key: "TEST-1", summary: "First", status: "To Do", statusID: "9", statusCategory: "new"),
+      JiraTicketSnapshot(key: "TEST-2", summary: "Second", status: "To Do", statusID: "10", statusCategory: "new"),
+      JiraTicketSnapshot(key: "TEST-3", summary: "Third", status: "Done", statusID: "11", statusCategory: "done"),
+      JiraTicketSnapshot(key: "TEST-4", summary: "Fourth", status: "Open", statusCategory: "new"),
+    ])
+    let viewModel = JiraSprintViewModel(service: service, userDefaults: Self.makeDefaults())
+    await viewModel.load()
+    viewModel.searchText = "no matches"
+
+    let scope = try #require(viewModel.queuePreviewScope(for: "To Do"))
+    #expect(scope.statusIDs == ["9", "10"])
+    #expect(scope.board.id == viewModel.selectedBoard?.id)
+    #expect(scope.sprint.id == viewModel.selectedSprint?.id)
+    #expect(viewModel.queuePreviewScope(for: "Done") == nil)
+    #expect(viewModel.queuePreviewScope(for: "Open") == nil)
+  }
+
   @Test("Assignee filters: me by email, a person, unassigned; columns stay put")
   func assigneeFilters() async {
     let viewModel = JiraSprintViewModel(

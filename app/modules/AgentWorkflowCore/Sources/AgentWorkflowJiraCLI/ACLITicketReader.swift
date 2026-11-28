@@ -151,11 +151,11 @@ public actor ACLITicketReader: JiraTicketReading, JiraTicketSearching,
 
     let key = object["key"] as? String ?? fallbackKey
     let issueType = (fields["issuetype"] as? [String: Any])?["name"] as? String
-    let status = (fields["status"] as? [String: Any])?["name"] as? String
+    let statusObject = fields["status"] as? [String: Any]
+    let status = statusObject?["name"] as? String
     let assigneeObject = fields["assignee"] as? [String: Any]
     let assignee = assigneeObject?["displayName"] as? String
-    let statusCategory =
-      ((fields["status"] as? [String: Any])?["statusCategory"] as? [String: Any])?["key"] as? String
+    let statusCategory = (statusObject?["statusCategory"] as? [String: Any])?["key"] as? String
     let priority = (fields["priority"] as? [String: Any])?["name"] as? String
 
     return JiraTicketSnapshot(
@@ -164,6 +164,7 @@ public actor ACLITicketReader: JiraTicketReading, JiraTicketSearching,
       issueID: object["id"] as? String,
       issueType: issueType,
       status: status,
+      statusID: statusObject?["id"] as? String,
       assignee: assignee,
       assigneeAccountId: assigneeObject?["accountId"] as? String,
       assigneeEmail: assigneeObject?["emailAddress"] as? String,

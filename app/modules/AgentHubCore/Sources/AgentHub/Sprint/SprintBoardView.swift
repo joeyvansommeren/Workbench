@@ -23,6 +23,7 @@ struct SprintBoardActions {
   /// action). Nil when the tracker cannot move tickets.
   var onMove: ((_ ticketID: String, _ columnID: String) -> Void)?
   var browseURL: (String) -> URL? = { _ in nil }
+  var queuePreview: (String) -> (() -> Void)? = { _ in nil }
 }
 
 struct SprintBoardView: View {
@@ -170,6 +171,15 @@ struct SprintColumnView: View {
         .wbText(.body)
         .monospacedDigit()
         .foregroundStyle(Color.wbTextSecondary)
+      if let preview = actions.queuePreview(column.id) {
+        Spacer(minLength: 0)
+        Button(action: preview) {
+          Image(systemName: "list.bullet.rectangle")
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("Preview my Jira queue for \(column.title)")
+        .help("Preview my Jira queue")
+      }
     }
     .padding(.horizontal, DesignTokens.Spacing.sm)
     .frame(height: 30)

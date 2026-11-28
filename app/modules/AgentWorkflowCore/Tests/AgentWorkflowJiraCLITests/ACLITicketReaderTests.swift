@@ -93,6 +93,7 @@ struct ACLITicketReaderTests {
       ])
     #expect(tickets.map(\.key) == ["XFA-1", "XFA-2"])
     #expect(tickets.map(\.issueID) == ["10001", nil])
+    #expect(tickets.map(\.statusID) == ["10015", nil])
     #expect(tickets[0].statusCategory == "indeterminate")
     #expect(tickets[0].priority == "High")
     #expect(tickets[0].assigneeAccountId == "a1")
@@ -106,6 +107,7 @@ struct ACLITicketReaderTests {
     let json = #"{"key":"XFA-1","summary":"First","fetchedAt":0}"#
     let ticket = try JSONDecoder().decode(JiraTicketSnapshot.self, from: Data(json.utf8))
     #expect(ticket.issueID == nil)
+    #expect(ticket.statusID == nil)
     #expect(ticket.key == "XFA-1")
   }
 
@@ -198,7 +200,7 @@ struct ACLITicketReaderTests {
         "key": "XFA-1",
         "fields": {
           "summary": "First",
-          "status": { "name": "In Progress", "statusCategory": { "key": "indeterminate" } },
+          "status": { "id": "10015", "name": "In Progress", "statusCategory": { "key": "indeterminate" } },
           "priority": { "name": "High" },
           "assignee": { "accountId": "a1", "displayName": "Gijs", "emailAddress": "g@x.tech",
             "avatarUrls": { "48x48": "https://avatar/g.png" } }

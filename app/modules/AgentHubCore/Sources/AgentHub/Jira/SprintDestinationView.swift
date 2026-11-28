@@ -83,6 +83,7 @@ struct JiraSprintDestination: View {
   let onOpenSession: (JiraLinkedSession) -> Void
 
   @State private var sessionRequest: TicketSessionRequest?
+  @State private var queuePreviewScope: JiraQueuePreviewScope?
   @State private var isFiltersOpen = false
   @FocusState private var isBoardFocused: Bool
 
@@ -123,6 +124,12 @@ struct JiraSprintDestination: View {
       TicketSessionChooser(
         request: request, repositories: repositories, repositoryPath: viewModel.repositoryPath,
         readOptions: readStartOptions, onStarted: { viewModel.repositoryPath = $0 })
+    }
+    .sheet(item: $queuePreviewScope, onDismiss: { isBoardFocused = true }) { scope in
+      JiraQueuePreviewSheet(scope: scope, load: viewModel.loadQueuePreview)
+    }
+    .onChange(of: queuePreviewScope.flatMap { viewModel.queuePreviewScope(for: $0.column) }) { _, current in
+      if let scope = queuePreviewScope, current != scope { queuePreviewScope = nil }
     }
     .task {
       if viewModel.state == .idle { await viewModel.load(keepsBoardOnFailure: true) }
@@ -189,6 +196,10 @@ struct JiraSprintDestination: View {
         },
         browseURL: { key in
           viewModel.sprintTickets.first { $0.key == key }.flatMap(viewModel.browseURL(for:))
+        },
+        queuePreview: { column in
+          guard let scope = viewModel.queuePreviewScope(for: column) else { return nil }
+          return { queuePreviewScope = scope }
         }
       )
     )
