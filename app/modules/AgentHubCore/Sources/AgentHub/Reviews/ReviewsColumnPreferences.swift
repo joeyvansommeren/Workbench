@@ -38,7 +38,7 @@ final class ReviewsColumnPreferences {
 
   private func defaultColumns(for rows: [GitHubReviewTableRow]) -> Set<ReviewsTableColumn> {
     var columns: Set<ReviewsTableColumn> = [.updated]
-    if rows.contains(where: { !($0.pullRequest.projectStatus ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+    if rows.contains(where: { ReviewsTableRowPresentation.projectStatus(for: $0.pullRequest).shown != nil }) {
       columns.insert(.status)
     }
     if Set(rows.map { $0.pullRequest.repositoryNameWithOwner.lowercased() }).count > 1 {

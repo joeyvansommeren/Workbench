@@ -87,7 +87,7 @@ enum PullRequestDetailPresentation {
     return trimmed
   }
 
-  private static func equivalentStatus(_ source: String, _ displayed: String) -> Bool {
+  static func equivalentStatus(_ source: String, _ displayed: String) -> Bool {
     let canonical = ["open", "closed", "merged", "draft", "approved", "changes requested", "review required"]
     guard canonical.contains(displayed.lowercased()) else { return false }
     let undecorated = source.drop(while: isDecoration).reversed().drop(while: isDecoration).reversed()

@@ -108,8 +108,10 @@ struct SessionAttentionQueue: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      Text("Next session · ⌘J")
+      Text("Next \(ShellShortcut.nextAttention.keyCaps.joined()) · Previous \(ShellShortcut.previousAttention.keyCaps.joined())")
         .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 18)
+        .accessibilityLabel(
+          "Next session, \(ShellShortcut.nextAttention.spokenKeys). Previous session, \(ShellShortcut.previousAttention.spokenKeys).")
       ScrollViewReader { proxy in
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 4) {

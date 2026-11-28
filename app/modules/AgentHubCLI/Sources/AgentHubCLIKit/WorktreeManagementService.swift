@@ -180,6 +180,36 @@ public actor WorktreeManagementService: WorktreeManagementServiceProtocol {
     return parseRemoteBranches(output)
   }
 
+  public func remoteFetchURLs(at repoPath: String) async throws -> [String] {
+    let output = try await runGitCommand(["remote", "-v"], at: repoPath)
+    return output.split(whereSeparator: \.isNewline).compactMap { line in
+      let suffix = " (fetch)"
+      guard line.hasSuffix(suffix), let separator = line.firstIndex(of: "\t") else { return nil }
+      return String(line[line.index(after: separator)...].dropLast(suffix.count))
+    }
+  }
+
+  /// Fetch an exact PR ref without changing tracking refs or the user's FETCH_HEAD.
+  public func fetchVerifiedPullRequestHead(
+    number: Int, from remoteURL: String, expectedCommit: String, at repoPath: String
+  ) async throws -> Bool {
+    guard number > 0 else { return false }
+    let ref = "refs/workbench/pull-request-head/\(UUID().uuidString)"
+    let result: Result<Bool, Error>
+    do {
+      try await runGitCommand(
+        ["fetch", "--no-tags", "--no-write-fetch-head", "--", remoteURL, "refs/pull/\(number)/head:\(ref)"],
+        at: repoPath, timeout: 60
+      )
+      let fetched = try await runGitCommand(["rev-parse", "--verify", "\(ref)^{commit}"], at: repoPath)
+      result = .success(fetched.trimmingCharacters(in: .whitespacesAndNewlines) == expectedCommit)
+    } catch {
+      result = .failure(error)
+    }
+    try? await runGitCommand(["update-ref", "-d", ref], at: repoPath)
+    return try result.get()
+  }
+
   public func fetchAndGetRemoteBranches(at repoPath: String) async throws -> [BranchInfo] {
     do {
       try await runGitCommand(["fetch", "--all"], at: repoPath)

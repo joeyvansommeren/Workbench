@@ -85,13 +85,13 @@ final class SessionAttentionModel {
     return "\(checks.passed) checks passed · \(checks.skipped) skipped"
   }
 
-  func openNext(
-    agentHub: AgentHubProvider, navigationModel: SessionNavigationModel,
+  func openAdjacent(
+    forward: Bool, agentHub: AgentHubProvider, navigationModel: SessionNavigationModel,
     shellModel: WorkbenchShellModel, coordinator: SessionsActionCoordinator,
     detailState: SessionDetailStateModel? = nil
   ) {
     update(inputs: Self.inputs(agentHub: agentHub), records: agentHub.sessionResultLibrary.records)
-    navigateNext(after: navigationModel.primarySessionId, shellModel: shellModel) { item in
+    navigate(after: navigationModel.primarySessionId, forward: forward, shellModel: shellModel) { item in
       open(
         item, agentHub: agentHub, navigationModel: navigationModel, shellModel: shellModel,
         coordinator: coordinator, detailState: detailState)
@@ -99,12 +99,12 @@ final class SessionAttentionModel {
   }
 
   /// Navigation and speech share one target, including workspace-owned sessions.
-  func navigateNext(
-    after selectedID: String?, shellModel: WorkbenchShellModel,
+  func navigate(
+    after selectedID: String?, forward: Bool = true, shellModel: WorkbenchShellModel,
     open: (SessionAttentionItem) -> Void
   ) {
     let next = SessionAttentionProjection.next(
-      after: selectedID ?? shellModel.attentionTargetID, in: items)
+      after: selectedID ?? shellModel.attentionTargetID, in: items, forward: forward)
     shellModel.showNeedsYou(targetID: next?.id)
     guard let next else {
       announce("No sessions need you")

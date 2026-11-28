@@ -705,6 +705,60 @@ struct GitHubReviewsViewModelTests {
     #expect(restored.sharedInstructions == "Update my Obsidian log before and after the task.")
   }
 
+  @Test("Saved stock follow-ups migrate to isolated checkout instructions and edited bodies persist")
+  func promptLibraryMigratesStockFollowUps() throws {
+    let legacyTemplates = [
+      GitHubPromptTemplate(
+        id: "fix-ci",
+        name: "My CI follow-up",
+        prompt: """
+          Fix the failing CI for {{pull_request_title}} (#{{pull_request_number}}) in {{repository}}.
+          Pull request: {{pull_request_url}}
+
+          Use `gh pr view {{pull_request_url}}` and `gh pr checks {{pull_request_url}}` to inspect the current head and failing checks. Read the failing GitHub Actions logs and repository instructions before editing. Verify that the active checkout or worktree is on the pull request head branch before changing files. Implement the smallest correct fix and run the relevant local validation.
+
+          Do not merge or approve the pull request. Do not push unless the user or active workflow policy explicitly authorizes it. Report the root cause, changed files, validation results, and anything still failing.
+          """,
+        builtInKind: .fixCI),
+      GitHubPromptTemplate(
+        id: "resolve-comments",
+        name: "Resolve review comments",
+        prompt: """
+          Resolve the actionable review comments for {{pull_request_title}} (#{{pull_request_number}}) in {{repository}}.
+          Pull request: {{pull_request_url}}
+
+          Inspect the latest review state and unresolved threads with `gh`. Read the repository instructions, verify that the active checkout or worktree is on the pull request head branch, and understand each comment before editing. Implement the requested changes where they are correct, run relevant validation, and explain clearly when a comment should not be applied.
+
+          Resolve a GitHub review thread only after its request is fully addressed and verified. Do not dismiss unaddressed feedback, merge the pull request, or push unless the user or active workflow policy explicitly authorizes it. Summarize every handled thread, code change, and validation result.
+          """,
+        builtInKind: .resolveComments),
+    ]
+    let defaults = isolatedDefaults()
+    let library = GitHubPromptLibrary(userDefaults: defaults)
+    let custom = library.addCustomTemplate()
+    library.templates = legacyTemplates + [custom]
+
+    let migrated = GitHubPromptLibrary(userDefaults: defaults)
+    for legacy in legacyTemplates {
+      let result = try #require(migrated.templates.first { $0.id == legacy.id })
+      let current = try #require(GitHubPromptLibrary.defaultTemplates.first { $0.id == legacy.id })
+      #expect(result.prompt == current.prompt)
+      #expect(result.prompt.contains("isolated checkout was created from the pull request head"))
+      #expect(result.name == legacy.name)
+    }
+    #expect(migrated.templates.contains(custom))
+    #expect(GitHubPromptLibrary(userDefaults: defaults).templates == migrated.templates)
+
+    let editedTemplates = legacyTemplates.map { template in
+      var edited = template
+      edited.prompt += "\n\nSend me the validation command."
+      return edited
+    }
+    migrated.templates = editedTemplates + [custom]
+    let restored = GitHubPromptLibrary(userDefaults: defaults)
+    #expect(Array(restored.templates.prefix(editedTemplates.count + 1)) == editedTemplates + [custom])
+  }
+
   @Test("Prompt rendering fills pull request variables and appends shared instructions")
   func promptLibraryRendersContext() {
     let library = GitHubPromptLibrary(userDefaults: isolatedDefaults())

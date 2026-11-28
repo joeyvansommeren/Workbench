@@ -64,6 +64,7 @@ struct WorkspaceLaunchActions {
     let revision = reviews.sourceRevision
     let project = reviews.selectedProject
     let view = reviews.selectedView
+    let followUp = GitHubReviewFollowUp(template: template)
 
     guard
       let repositoryPath = await Self.reviewRepositoryPath(
@@ -80,26 +81,54 @@ struct WorkspaceLaunchActions {
     else { return }
     let sessionsViewModel = sessionsViewModel(for: provider)
     let normalizedPath = WorktreeModuleResolver.normalizedDirectoryPath(repositoryPath)
-    let branchName = try? await agentHub.gitService.getCurrentBranch(at: normalizedPath)
+    let context: GitHubReviewFollowUpContext?
+    let target: WorktreeBranch
+    if let followUp {
+      guard let detail = await reviews.loadReviewFollowUpDetail(
+        pullRequest, account: account, revision: revision) else { return }
+      guard let verified = GitHubReviewFollowUpContext(
+        followUp: followUp, request: pullRequest, detail: detail, host: account.host)
+      else {
+        reviews.presentLaunchError("The pull request or its evidence changed. Refresh its details and try again.")
+        return
+      }
+      do {
+        let branch = "workbench/pr-\(pullRequest.number)-\(followUp.rawValue)-\(UUID().uuidString.lowercased().prefix(8))"
+        let preparer: any GitHubReviewFollowUpWorktreePreparing = agentHub.gitService
+        let worktree = try await preparer.prepareReviewFollowUp(verified, at: normalizedPath, branchName: branch)
+        target = await sessionsViewModel.registerCreatedWorktree(
+          name: worktree.name, path: worktree.path, parentRepositoryPath: normalizedPath)
+      } catch is CancellationError {
+        return
+      } catch {
+        guard reviews.sourceAccount == account, reviews.sourceRevision == revision else { return }
+        reviews.presentLaunchError(error.localizedDescription)
+        return
+      }
+      context = verified
+    } else {
+      context = nil
+      let branchName = try? await agentHub.gitService.getCurrentBranch(at: normalizedPath)
+      target = WorktreeBranch(name: branchName ?? "HEAD", path: normalizedPath, isWorktree: false, isExpanded: true)
+    }
     guard !Task.isCancelled, reviews.sourceAccount == account, reviews.sourceRevision == revision
     else { return }
-    let target = WorktreeBranch(
-      name: branchName ?? "HEAD",
-      path: normalizedPath,
-      isWorktree: false,
-      isExpanded: true
-    )
-    let prompt = GitHubPromptLibrary.shared.renderedPrompt(
+    var prompt = GitHubPromptLibrary.shared.renderedPrompt(
       template: template,
       context: GitHubPromptContext(
         pullRequest: pullRequest,
         project: project,
         view: view,
         provider: provider
-      )
+      ),
+      quotePullRequestTitle: context != nil
     )
+    if let context {
+      prompt = "\(context.promptContext(localBranch: target.name))\n\n\(prompt)"
+    } else {
+      sessionsViewModel.addRepository(at: normalizedPath)
+    }
 
-    sessionsViewModel.addRepository(at: normalizedPath)
     guard
       let pendingID = sessionsViewModel.startAutomatedSessionInHub(
         target,
@@ -120,13 +149,24 @@ struct WorkspaceLaunchActions {
       for: pullRequest,
       provider: provider,
       pendingID: pendingID,
-      projectPath: normalizedPath, branchName: branchName
+      projectPath: target.path, branchName: target.name == "HEAD" ? nil : target.name
     )
     await agentHub.gitHubReviewsViewModel.resolveReviewLaunches(
       sessionsViewModel.resolvedPendingSessionHistory,
       provider: provider
     )
     applyReviewSessionTitles(provider: provider)
+    if followUp != nil {
+      let sessionID = sessionsViewModel.resolvedPendingSessionHistory[pendingID]
+      agentHub.globalSessionSelectionRouter.select(
+        providerKind: provider,
+        sessionId: sessionID ?? "pending-\(pendingID.uuidString)",
+        projectPath: target.path,
+        itemId: sessionID.map { SidebarSessionItemID.monitored(provider: provider, sessionId: $0) }
+          ?? SidebarSessionItemID.pending(provider: provider, pendingId: pendingID)
+      )
+      showSessions()
+    }
   }
 
   func openReviewSession(_ link: GitHubReviewSessionLink) {

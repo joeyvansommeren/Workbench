@@ -260,6 +260,7 @@ func makeLaunchRequestViewModel(
     cliConfiguration: providerKind == .claude ? .claudeDefault : .codexDefault,
     providerKind: providerKind,
     approvalNotificationService: TestLaunchApprovalNotificationService(),
+    cliAvailabilityService: CLIAvailabilityService(findExecutable: { command, _, _ in "/fixture/\(command)" }),
     codexDataPath: FileManager.default.temporaryDirectory
       .appendingPathComponent("agenthub-launch-codex-\(UUID().uuidString)", isDirectory: true)
       .path

@@ -14,6 +14,7 @@ struct SessionResultView: View {
   @State private var model: SessionResultViewModel
   @State private var editing = false
   @State private var showingFinish = false
+  @State private var refreshingEvidence = false
   @State private var correction = ""
   @State private var alternativeID: UUID?
 
@@ -69,6 +70,9 @@ struct SessionResultView: View {
         } else {
           unrecordedResult
         }
+        if library.isLoaded {
+          evidence
+        }
         if library.isLoaded, let error = model.error {
           Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
           VStack(alignment: .leading, spacing: 10) {
@@ -98,7 +102,12 @@ struct SessionResultView: View {
       .frame(maxWidth: .infinity, alignment: .leading)
     }
     .background(Color.wbSurfaceContent)
-    .task(id: key) { await library.load(); await model.load(projectPath: session.projectPath) }
+    .task(id: [key, session.projectPath, session.branchName ?? ""]) {
+      model.invalidateSource()
+      await library.load()
+      guard !Task.isCancelled else { return }
+      await model.load(projectPath: session.projectPath)
+    }
     .onChange(of: sessionViewModel.monitorStates[session.id]?.lastActivityAt) { _, _ in
       model.invalidateSource()
     }
@@ -143,7 +152,6 @@ struct SessionResultView: View {
         Text("Agent or saved destination. Check its route, state and version.").font(.caption).foregroundStyle(.secondary)
       }
       Button("Record or edit result") { editing = true }
-      pullRequestChecks
     }
   }
 
@@ -160,14 +168,37 @@ struct SessionResultView: View {
     }
   }
 
-  private var pullRequestChecks: some View {
-    VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
-      Text("Pull request CI").font(.headline)
-      Text(attentionModel.checksLabel(for: key)).font(.callout)
-      Text("These checks cover the pull request. The local result may include different changes.")
-        .font(.caption)
-        .foregroundStyle(.secondary)
+  private var evidence: some View {
+    let items = SessionResultEvidence.items(
+      result: result, source: model.source,
+      snapshot: attentionModel.snapshots[key], projectPath: session.projectPath, branch: session.branchName)
+    return VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
+      Text("Evidence").font(.headline).accessibilityAddTraits(.isHeader)
+      ForEach(items) { item in
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+          Text("\(item.kind.rawValue) · \(item.state.rawValue)").font(.callout.weight(.medium))
+          Text(item.detail).font(.caption).foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
+      }
     }
+  }
+
+  private func refreshEvidence() async {
+    guard !refreshingEvidence else { return }
+    refreshingEvidence = true
+    defer { refreshingEvidence = false }
+    model.invalidateSource()
+    if let agentHub, let branch = session.branchName {
+      let links = SessionCardEffects.linkedPullRequests(
+        session: session, state: sessionViewModel.monitorStates[session.id], providerKind: provider, hubProvider: agentHub)
+      if let snapshot = await FinishGitHubSnapshotReader.read(
+        service: agentHub.gitHubPRObservationService, path: session.projectPath, branch: branch, links: links)
+      {
+        attentionModel.receive(snapshot, itemID: key)
+      }
+    }
+    await model.load(projectPath: session.projectPath)
   }
 
   @ViewBuilder
@@ -190,7 +221,10 @@ struct SessionResultView: View {
   private var headerContents: some View {
     Text("Result").font(.title2.weight(.semibold))
     if library.isLoaded {
-      Button("Refresh evidence") { Task { await model.load(projectPath: session.projectPath) } }
+      Button(refreshingEvidence ? "Refreshing evidence…" : "Refresh evidence") {
+        Task { await refreshEvidence() }
+      }
+      .disabled(refreshingEvidence)
       if result != nil { Button("Edit result") { editing = true } }
     }
   }
@@ -230,7 +264,6 @@ struct SessionResultView: View {
         Text(result.kind == .native ? "Selects the exact build in Finder." : "Opens the exact destination in its app or browser.")
           .font(.caption).foregroundStyle(.secondary)
       }
-      pullRequestChecks
       decision(result)
     }
   }

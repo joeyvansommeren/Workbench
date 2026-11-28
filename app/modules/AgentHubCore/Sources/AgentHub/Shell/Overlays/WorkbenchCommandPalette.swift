@@ -12,7 +12,8 @@ import SwiftUI
 struct WorkbenchCommandPalette: View {
   let sessions: [CommandPaletteSessionInput]
   let pullRequests: [CommandPalettePullRequestInput]
-  let onRun: (CommandPaletteTarget) -> Void
+  let recentEntryIDs: [String]
+  let onRun: (CommandPaletteEntry) -> Void
   let onClose: () -> Void
 
   @State private var query = ""
@@ -22,7 +23,8 @@ struct WorkbenchCommandPalette: View {
 
   private var results: CommandPaletteResults {
     CommandPaletteEntries.results(
-      query: query, sessions: sessions, pullRequests: pullRequests, activeEntryID: activeEntryID)
+      query: query, sessions: sessions, pullRequests: pullRequests,
+      recentEntryIDs: recentEntryIDs, activeEntryID: activeEntryID)
   }
 
   var body: some View {
@@ -94,7 +96,7 @@ struct WorkbenchCommandPalette: View {
 
   private func run(_ entries: [CommandPaletteEntry], at index: Int) {
     guard entries.indices.contains(index) else { return }
-    onRun(entries[index].target)
+    onRun(entries[index])
   }
 }
 
@@ -210,7 +212,9 @@ private struct CommandPaletteRow: View {
   }
 
   private var accessibilityText: String {
-    [entry.title, entry.meta, entry.trailingText ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")
+    [entry.title, entry.meta, entry.trailingText ?? "", ShellShortcut.spoken(entry.keys)]
+      .filter { !$0.isEmpty }
+      .joined(separator: ", ")
   }
 
   /// The prototype's `<mark>`: primary ink and an accent underline.

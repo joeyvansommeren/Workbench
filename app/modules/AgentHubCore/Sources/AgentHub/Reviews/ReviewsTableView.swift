@@ -298,28 +298,28 @@ private struct ReviewsTableRow: View {
 
   private var titleCell: some View {
     VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+      Text(presentation.title)
+        .wbText(.bodyEmphasis)
+        .foregroundStyle(Color.wbTextPrimary)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityIdentifier("reviews.title.\(presentation.id)")
       HStack(spacing: DesignTokens.Spacing.sm) {
-        Text(presentation.title)
-          .wbText(.bodyEmphasis)
-          .foregroundStyle(Color.wbTextPrimary)
-          .fixedSize(horizontal: false, vertical: true)
-          .accessibilityIdentifier("reviews.title.\(presentation.id)")
-        if presentation.isDraft {
-          ReviewsTagChip(tag: ReviewsTag(text: "Draft", tone: .neutral, kind: .draft))
-            .fixedSize()
-            .accessibilityIdentifier("reviews.draft.\(presentation.id)")
-        }
+        Text(presentation.repositoryFullName)
+          .wbText(.codeSmall)
+          .foregroundStyle(Color.wbTextSecondary)
+          .lineLimit(1)
+          .truncationMode(.middle)
+          .help(presentation.repositoryFullName)
         Text(verbatim: presentation.number)
           .wbText(.codeSmall)
           .foregroundStyle(Color.wbTextTertiary)
           .fixedSize()
+        if let draftTag = presentation.draftTag {
+          ReviewsTagChip(tag: draftTag)
+            .fixedSize()
+            .accessibilityIdentifier("reviews.draft.\(presentation.id)")
+        }
       }
-      Text(presentation.repositoryFullName)
-        .wbText(.codeSmall)
-        .foregroundStyle(Color.wbTextSecondary)
-        .lineLimit(1)
-        .truncationMode(.middle)
-        .help(presentation.repositoryFullName)
     }
     .help(presentation.title)
   }

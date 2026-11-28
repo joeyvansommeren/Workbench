@@ -136,7 +136,7 @@ struct SessionProgressPresentationTests {
     let failed = SessionProgressPresentation(
       state: state, projectPath: project, branch: "feature", snapshot: snapshot)
     #expect(failed.action == .checkFailure)
-    #expect(failed.publication == "Open PR #5")
+    #expect(failed.pullRequest?.title == "Open PR #5")
     #expect(failed.lastCompletedAt == ended)
     #expect(SessionProgressPresentation(
       state: state, projectPath: project, branch: "other", snapshot: snapshot).action == .readResponse)
@@ -149,6 +149,79 @@ struct SessionProgressPresentationTests {
     #expect(SessionProgressPresentation(
       state: .init(status: .idle, turnProgress: progress), result: result, projectPath: project
     ).action == .unavailable)
+  }
+
+  @Test("The session header shows CI and links to GitHub when the observed PR can be reviewed for merge")
+  func mergeReview() throws {
+    let passing = GitHubCheckRun(name: "Tests", status: "COMPLETED", conclusion: "SUCCESS")
+    let observed = request(checks: [passing])
+    let status = try #require(projectedRequest(snapshot(observed)))
+    #expect(status.title == "Open PR #5")
+    #expect(status.checksLabel == "CI passed")
+    #expect(status.offersMergeReview)
+    #expect(status.linkTitle == "Review merge on GitHub")
+    #expect(status.destination?.absoluteString == observed.url)
+  }
+
+  @Test("A failing, pending, draft, blocked, or merged PR does not offer a merge review")
+  func nonMergeableRequests() throws {
+    let failing = GitHubCheckRun(name: "Tests", status: "COMPLETED", conclusion: "FAILURE")
+    let pending = GitHubCheckRun(name: "Tests", status: "IN_PROGRESS")
+    let cases = [
+      (request(checks: [failing]), "Open PR #5", "CI failing"),
+      (request(checks: [pending]), "Open PR #5", "CI running"),
+      (request(isDraft: true), "Draft PR #5", "No CI checks"),
+      (request(mergeState: "BEHIND"), "Open PR #5", "No CI checks"),
+      (request(mergeState: "BLOCKED"), "Open PR #5", "No CI checks"),
+      (request(reviewDecision: "REVIEW_REQUIRED"), "Open PR #5", "No CI checks"),
+      (request(state: "MERGED"), "Merged PR #5", "No CI checks"),
+    ]
+    for (request, title, checks) in cases {
+      let status = try #require(projectedRequest(snapshot(request)))
+      #expect(status.title == title)
+      #expect(status.checksLabel == checks)
+      #expect(!status.offersMergeReview)
+      #expect(status.linkTitle == "Open PR")
+    }
+  }
+
+  @Test("Cached, refreshing, and headless check results never suggest merge review")
+  func uncertainChecks() throws {
+    let passing = GitHubCheckRun(name: "Tests", status: "COMPLETED", conclusion: "SUCCESS")
+    let unknown = GitHubCheckRun(name: "Lint", status: "COMPLETED")
+    let known = request(checks: [passing])
+    let cases = [
+      (snapshot(known, state: .error("offline")), "CI unavailable"),
+      (snapshot(known, state: .refreshing), "Refreshing CI…"),
+      (snapshot(request(head: nil, checks: [passing])), "CI unavailable"),
+      (snapshot(request(checks: nil), checks: [passing]), "CI unavailable"),
+      (snapshot(request(checks: [passing, unknown])), "CI unavailable"),
+    ]
+    for (snapshot, checks) in cases {
+      let status = try #require(projectedRequest(snapshot))
+      #expect(status.checksLabel == checks)
+      #expect(status.title == (snapshot.state == .ready ? "Open PR #5" : "PR #5"))
+      #expect(!status.offersMergeReview)
+      #expect(status.destination == URL(string: known.url))
+    }
+  }
+
+  @Test("Only the exact session path, requested branch, and PR head branch can populate the strip")
+  func requestScope() throws {
+    let composed = "caf\u{e9}"
+    let decomposed = "cafe\u{301}"
+    let target = GitHubPRObservationTarget.currentBranch(projectPath: project, branchName: "feature")
+    #expect(projectedRequest(.initial(target: target)) == nil)
+    #expect(projectedRequest(snapshot(request(), path: "/tmp/other")) == nil)
+    #expect(projectedRequest(snapshot(request(), branch: "other")) == nil)
+    #expect(projectedRequest(snapshot(request(branch: "other"))) == nil)
+    #expect(projectedRequest(snapshot(request(branch: composed), branch: decomposed), branch: composed) == nil)
+    #expect(projectedRequest(snapshot(request(branch: decomposed), branch: composed), branch: composed) == nil)
+
+    let wrongNumber = request(url: "https://github.com/owner/project/pull/6")
+    let status = try #require(projectedRequest(snapshot(wrongNumber)))
+    #expect(status.destination == nil)
+    #expect(!status.offersMergeReview)
   }
 
   @Test("The sidebar label and terminal header agree for a returned response")
@@ -170,5 +243,36 @@ struct SessionProgressPresentationTests {
     SessionProgressPresentation(
       state: .init(status: status, lastActivityAt: ended, sessionStartedAt: began, turnProgress: turn),
       projectPath: project)
+  }
+
+  private func projectedRequest(
+    _ snapshot: GitHubPRObservationSnapshot, branch: String = "feature"
+  ) -> SessionPullRequestPresentation? {
+    SessionProgressPresentation(
+      state: .init(status: .thinking), projectPath: project, branch: branch, snapshot: snapshot
+    ).pullRequest
+  }
+
+  private func snapshot(
+    _ request: GitHubPullRequest, path: String? = nil, branch: String = "feature",
+    state: GitHubPRObservationState = .ready, checks: [GitHubCheckRun]? = nil
+  ) -> GitHubPRObservationSnapshot {
+    GitHubPRObservationSnapshot(
+      target: .currentBranch(projectPath: path ?? project, branchName: branch),
+      pullRequest: request, checks: checks ?? request.statusCheckRollup ?? [],
+      state: state, lastRefreshedAt: ended)
+  }
+
+  private func request(
+    branch: String = "feature", head: String? = "head", state: String = "OPEN",
+    isDraft: Bool = false, mergeState: String = "CLEAN", reviewDecision: String? = nil,
+    checks: [GitHubCheckRun]? = [], url: String = "https://github.com/owner/project/pull/5"
+  ) -> GitHubPullRequest {
+    GitHubPullRequest(number: 5, title: "Change", body: nil, state: state, url: url,
+      headRefName: branch, headRefOid: head, baseRefName: "main", author: nil,
+      createdAt: nil, updatedAt: nil, isDraft: isDraft, mergeable: "MERGEABLE",
+      mergeStateStatus: mergeState, additions: 0, deletions: 0, changedFiles: 0,
+      reviewDecision: reviewDecision, statusCheckRollup: checks, labels: nil,
+      reviewRequests: nil, comments: nil)
   }
 }

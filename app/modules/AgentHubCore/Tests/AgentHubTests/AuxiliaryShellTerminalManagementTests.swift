@@ -42,7 +42,8 @@ private func makeAuxiliaryShellViewModel(
   terminalWorkspaceStore: (any TerminalWorkspaceStoreProtocol)? = nil,
   sessionRelationshipStore: (any SessionRelationshipStoreProtocol)? = nil,
   accessorySessionDetectionService: any AccessorySessionDetectionServiceProtocol =
-    InertAccessoryDetectionService()
+    InertAccessoryDetectionService(),
+  cliAvailabilityService: (any CLIAvailabilityChecking)? = nil
 ) -> CLISessionsViewModel {
   CLISessionsViewModel(
     monitorService: AuxiliaryShellStubMonitorService(),
@@ -53,6 +54,7 @@ private func makeAuxiliaryShellViewModel(
     sessionRelationshipStore: sessionRelationshipStore,
     approvalNotificationService: NoOpApprovalNotificationService(),
     accessorySessionDetectionService: accessorySessionDetectionService,
+    cliAvailabilityService: cliAvailabilityService,
     terminalSurfaceFactory: terminalSurfaceFactory,
     terminalBackend: terminalBackend,
     terminalWorkspaceStore: terminalWorkspaceStore
@@ -460,6 +462,7 @@ struct AuxiliaryShellTerminalManagementTests {
     let viewModel = makeAuxiliaryShellViewModel(
       terminalSurfaceFactory: factory,
       terminalBackend: .regular,
+      cliAvailabilityService: CLIAvailabilityService(findExecutable: { _, _, _ in "/fixture/claude" })
     )
     let prompt = "Review the current working tree without editing files."
 

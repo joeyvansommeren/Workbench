@@ -258,6 +258,7 @@ public struct GitHubPullRequest: Identifiable, Equatable, Sendable, Decodable {
   public let updatedAt: Date?
   public let isDraft: Bool
   public let mergeable: String?
+  public let mergeStateStatus: String?
   public let additions: Int
   public let deletions: Int
   public let changedFiles: Int
@@ -281,6 +282,7 @@ public struct GitHubPullRequest: Identifiable, Equatable, Sendable, Decodable {
     updatedAt: Date?,
     isDraft: Bool,
     mergeable: String?,
+    mergeStateStatus: String? = nil,
     additions: Int,
     deletions: Int,
     changedFiles: Int,
@@ -303,6 +305,7 @@ public struct GitHubPullRequest: Identifiable, Equatable, Sendable, Decodable {
     self.updatedAt = updatedAt
     self.isDraft = isDraft
     self.mergeable = mergeable
+    self.mergeStateStatus = mergeStateStatus
     self.additions = additions
     self.deletions = deletions
     self.changedFiles = changedFiles
@@ -379,7 +382,7 @@ public struct GitHubPullRequest: Identifiable, Equatable, Sendable, Decodable {
     case number, title, body, state, url
     case headRefName, headRefOid, baseRefName
     case author, createdAt, updatedAt
-    case isDraft, mergeable
+    case isDraft, mergeable, mergeStateStatus
     case additions, deletions, changedFiles
     case reviewDecision
     case statusCheckRollup
@@ -541,6 +544,11 @@ public struct GitHubCheckRun: Identifiable, Equatable, Sendable, Decodable {
     case .fail, .cancel: return .failure
     case .skipping, .completed, .unknown: return .none
     }
+  }
+
+  public var hasUnknownOutcome: Bool {
+    ciStatus == .none && bucketKind != .skipping && statusKind != .skipping
+      && conclusionKind != .skipped && conclusionKind != .neutral
   }
 
   public var statusDisplayName: String {

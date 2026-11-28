@@ -57,6 +57,7 @@ private struct ShellRoot: View {
   }
 
   var body: some View {
+    @Bindable var overlays = overlays
     ShellFrame()
       // Keyed on the palette revision; the per-window models above live
       // outside the keyed subtree, so a palette switch keeps them.
@@ -98,7 +99,8 @@ private struct ShellRoot: View {
           coordinator: sessionsActionCoordinator,
           navigationModel: sessionNavigationModel,
           onNewSession: startNewSession,
-          onResumeSessionByID: { isResumingByID = true }
+          onResumeSessionByID: { isResumingByID = true },
+          onNavigateAttention: navigateAttention
         )
       )
       .modifier(
@@ -126,6 +128,10 @@ private struct ShellRoot: View {
           onDismiss: { isResumingByID = false }
         )
       }
+      .sheet(isPresented: $overlays.isShortcutSheetOpen) {
+        ShellKeyboardShortcuts()
+          .wbRedrawsOnPaletteChange()
+      }
       .focusedSceneValue(
         \.workbenchShell,
         ShellCommandTarget(
@@ -134,17 +140,21 @@ private struct ShellRoot: View {
           resumeSessionByID: { isResumingByID = true },
           togglePalette: { overlays.togglePalette() },
           archiveCurrentSession: { sessionActions.archiveCurrentSession() },
-          nextAttention: {
-            agentHub.sessionAttentionModel.openNext(agentHub: agentHub,
-              navigationModel: sessionNavigationModel, shellModel: shellModel,
-              coordinator: sessionsActionCoordinator, detailState: sessionDetailState)
-          }
+          navigateAttention: navigateAttention,
+          showKeyboardShortcuts: { overlays.showKeyboardShortcuts() }
         )
       )
   }
 
   private func startNewSession() {
     sessionActions.startFocusedSession()
+  }
+
+  private func navigateAttention(forward: Bool) {
+    overlays.closePalette()
+    agentHub.sessionAttentionModel.openAdjacent(
+      forward: forward, agentHub: agentHub, navigationModel: sessionNavigationModel,
+      shellModel: shellModel, coordinator: sessionsActionCoordinator, detailState: sessionDetailState)
   }
 }
 

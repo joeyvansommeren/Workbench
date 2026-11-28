@@ -205,7 +205,7 @@ public actor GitHubCLIService {
     at repoPath: String
   ) async throws -> GitHubPullRequest {
     let fields =
-      "number,title,body,state,url,headRefName,headRefOid,baseRefName,author,createdAt,updatedAt,isDraft,mergeable,additions,deletions,changedFiles,reviewDecision,statusCheckRollup,labels,reviewRequests"
+      "number,title,body,state,url,headRefName,headRefOid,baseRefName,author,createdAt,updatedAt,isDraft,mergeable,mergeStateStatus,additions,deletions,changedFiles,reviewDecision,statusCheckRollup,labels,reviewRequests"
 
     let json = try await runGH(
       ["pr", "view", "\(number)", "--json", fields],
@@ -221,7 +221,7 @@ public actor GitHubCLIService {
     at repoPath: String
   ) async throws -> GitHubPullRequest? {
     let fields =
-      "number,title,body,state,url,headRefName,headRefOid,baseRefName,author,createdAt,updatedAt,isDraft,mergeable,additions,deletions,changedFiles,reviewDecision,statusCheckRollup,labels,reviewRequests"
+      "number,title,body,state,url,headRefName,headRefOid,baseRefName,author,createdAt,updatedAt,isDraft,mergeable,mergeStateStatus,additions,deletions,changedFiles,reviewDecision,statusCheckRollup,labels,reviewRequests"
     var arguments = ["pr", "view"]
     if let branchName, !branchName.isEmpty {
       arguments.append(branchName)

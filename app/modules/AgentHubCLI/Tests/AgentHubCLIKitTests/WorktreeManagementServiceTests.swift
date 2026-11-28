@@ -144,6 +144,40 @@ private actor WorktreeProgressRecorder {
 
 @Suite("WorktreeManagementService sibling worktree convention")
 struct WorktreeConventionTests {
+  @Test("PR fetch verifies the head and leaves the current checkout and fetch metadata intact")
+  func verifiesExactPullRequestHead() async throws {
+    let remote = try GitRepoFixture.create()
+    let local = try GitRepoFixture.create()
+    defer { remote.cleanup(); local.cleanup() }
+    try remote.runGit("commit", "--allow-empty", "-m", "PR commit")
+    let expectedHead = try remote.runGit("rev-parse", "HEAD")
+    let currentHead = try local.runGit("rev-parse", "HEAD")
+    try remote.runGit("update-ref", "refs/pull/42/head", expectedHead)
+    try local.runGit("remote", "add", "origin", remote.repoPath)
+    let fetchHeadPath = local.repoPath + "/.git/FETCH_HEAD"
+    try "existing fetch\n".write(toFile: fetchHeadPath, atomically: true, encoding: .utf8)
+
+    let service = WorktreeManagementService()
+    let remotes = try await service.remoteFetchURLs(at: local.repoPath)
+    #expect(remotes == [remote.repoPath])
+    let verified = try await service.fetchVerifiedPullRequestHead(
+      number: 42, from: remote.repoPath, expectedCommit: expectedHead, at: local.repoPath)
+    #expect(verified)
+    #expect(try local.runGit("cat-file", "-t", expectedHead) == "commit")
+    let sibling = try await service.createWorktreeWithNewBranch(
+      at: local.repoPath, newBranchName: "pr-42-fix", directoryName: "pr-42-fix", startPoint: expectedHead)
+    #expect(try local.runGit("rev-parse", "HEAD", at: sibling) == expectedHead)
+    #expect(try local.runGit("rev-parse", "HEAD") == currentHead)
+
+    try remote.runGit("commit", "--allow-empty", "-m", "PR advanced")
+    try remote.runGit("update-ref", "refs/pull/42/head", "HEAD")
+    let stale = try await service.fetchVerifiedPullRequestHead(
+      number: 42, from: remote.repoPath, expectedCommit: expectedHead, at: local.repoPath)
+    #expect(!stale)
+    #expect(try local.runGit("for-each-ref", "refs/workbench/pull-request-head").isEmpty)
+    #expect(try String(contentsOfFile: fetchHeadPath, encoding: .utf8) == "existing fetch\n")
+  }
+
   @Test("Creates new branch worktrees beside the main repository")
   func createsWorktreeBesideMainRepository() async throws {
     let fixture = try GitRepoFixture.create()

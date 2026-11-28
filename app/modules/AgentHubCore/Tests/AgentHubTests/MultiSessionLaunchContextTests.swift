@@ -45,7 +45,8 @@ private func makeSessionsViewModel(provider: SessionProviderKind = .claude) -> C
       ? CLICommandConfiguration(command: "claude", mode: .claude)
       : CLICommandConfiguration(command: "codex", mode: .codex),
     providerKind: provider,
-    approvalNotificationService: NoOpApprovalNotificationService()
+    approvalNotificationService: NoOpApprovalNotificationService(),
+    cliAvailabilityService: CLIAvailabilityService(findExecutable: { command, _, _ in "/fixture/\(command)" })
   )
 }
 

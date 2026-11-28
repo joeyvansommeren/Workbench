@@ -59,7 +59,7 @@ For session targets, the service resolves the local repository identity from its
 1. Uses the newest detected PR link only when its `owner/repository` matches the local repository.
 2. Otherwise asks `gh` for the exact supplied session branch, rather than relying on the worktree's currently checked-out branch.
 
-The normal refresh path is one `gh pr view` call. PR metadata includes `statusCheckRollup`, workflow names, timestamps, and the head commit OID. `getChecks(prNumber:at:)` is a compatibility fallback only when GitHub omits the rollup field entirely.
+The normal refresh path is one `gh pr view` call. PR metadata includes `mergeStateStatus`, `statusCheckRollup`, workflow names, timestamps, and the head commit OID. `getChecks(prNumber:at:)` is a compatibility fallback only when GitHub omits the rollup field entirely.
 
 Fallback check data is retained only when it belongs to the same non-nil head commit OID. A new head never inherits checks from an older commit. `lastRefreshedAt` advances only after a complete successful refresh, so unavailable/stale UI is truthful.
 
@@ -102,6 +102,8 @@ Performance rules:
 `CollapsibleSessionRow` subscribes to session observation through the shared service. It starts with a small per-session stagger, records session activity, and stops polling on disappear. The GitHub row renders only when `currentBranchPR` is non-nil. Blockers use warning presentation; stale snapshots keep the last-known PR/check summary and disclose that refresh is unavailable. An inactive worktree session with a merged PR and no pending/failing CI replaces the terminal CI detail with a visible `Cleanup` action that routes through the existing worktree deletion confirmation.
 
 `MonitoringCardView` uses the same quick-access view model for current branch PR access in the full session card.
+
+The Workbench session header shows the matching PR state and CI from the observation. The header uses only checks returned with that PR head and reports CI unavailable when that data cannot be verified. When GitHub reports a clean, mergeable PR, the header offers **Review merge on GitHub**. GitHub handles the final review and merge.
 
 `GitHubViewModel` subscribes to:
 

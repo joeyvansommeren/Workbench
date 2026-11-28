@@ -81,6 +81,25 @@ struct GitHubCLIServiceParsingTests {
     #expect(check.id == "Tests|test|https://github.com/test/repo/actions/runs/1/job/2")
   }
 
+  @Test("Decodes the optional merge state returned by gh pr view")
+  func decodesPullRequestMergeState() throws {
+    let json = """
+      {
+        "number": 7, "title": "Change", "state": "OPEN", "url": "https://github.com/test/repo/pull/7",
+        "headRefName": "feature", "headRefOid": "head", "baseRefName": "main", "isDraft": false,
+        "additions": 1, "deletions": 0, "changedFiles": 1, "mergeable": "MERGEABLE",
+        "mergeStateStatus": "CLEAN"
+      }
+      """
+    let decoder = JSONDecoder()
+    let request = try decoder.decode(GitHubPullRequest.self, from: Data(json.utf8))
+    let previousResponse = json.replacingOccurrences(of: ",\n  \"mergeStateStatus\": \"CLEAN\"", with: "")
+    let previousRequest = try decoder.decode(GitHubPullRequest.self, from: Data(previousResponse.utf8))
+    #expect(request.mergeabilityKind == .mergeable)
+    #expect(request.mergeStateStatus == "CLEAN")
+    #expect(previousRequest.mergeStateStatus == nil)
+  }
+
   @Test("current branch no-PR message is recognized")
   func currentBranchNoPRMessageIsRecognized() {
     #expect(GitHubCLIService.isNoCurrentBranchPRMessage(

@@ -30,13 +30,16 @@ struct SessionHeaderView<ActionsMenu: View>: View {
 
   var body: some View {
     Group {
-      if let publicationSuggestion {
+      if progress.pullRequest != nil || publicationSuggestion != nil {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
           ViewThatFits(in: .horizontal) {
             inlineHeader.frame(minWidth: 600)
             stackedHeader
           }
-          SessionPublicationButton(suggestion: publicationSuggestion, action: onPublicationAction)
+          SessionPullRequestStrip(
+            pullRequest: progress.pullRequest,
+            suggestion: publicationSuggestion,
+            onPublicationAction: onPublicationAction)
         }
         .padding(.vertical, DesignTokens.Spacing.sm)
       } else {

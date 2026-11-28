@@ -19,7 +19,7 @@ struct SessionProgressPresentation: Equatable {
   let action: Action
   let status: SessionStatusPresentation
   let reason: String
-  let publication: String?
+  let pullRequest: SessionPullRequestPresentation?
   let startedAt: Date?
   let updatedAt: Date?
   let lastCompletedAt: Date?
@@ -34,7 +34,8 @@ struct SessionProgressPresentation: Equatable {
     snapshot: GitHubPRObservationSnapshot? = nil
   ) {
     let turn = state?.turnProgress
-    let currentPR = Self.currentPullRequest(snapshot, projectPath: projectPath, branch: branch)
+    let observedPR = Self.matchingPullRequest(snapshot, projectPath: projectPath, branch: branch)
+    let currentPR = snapshot?.state == .ready ? observedPR : nil
     let terminalStopped = terminalExitedAt.map { exit in
       state.map { $0.lastActivityAt <= exit } ?? true
     } ?? false
@@ -47,7 +48,9 @@ struct SessionProgressPresentation: Equatable {
     startedAt = turn?.startedAt ?? state?.sessionStartedAt ?? pendingSince
     updatedAt = state?.sessionStartedAt == nil ? nil : state?.lastActivityAt
     lastCompletedAt = turn?.lastCompletedAt
-    publication = currentPR.map(Self.publicationLabel)
+    pullRequest = observedPR.flatMap { request in
+      snapshot.map { SessionPullRequestPresentation(request: request, snapshot: $0) }
+    }
 
     switch (state?.status, turn?.phase) {
     case _ where pendingSince != nil:
@@ -93,16 +96,76 @@ struct SessionProgressPresentation: Equatable {
     status = SessionStatusPresentation(progressAction: action)
   }
 
-  private static func currentPullRequest(
+  private static func matchingPullRequest(
     _ snapshot: GitHubPRObservationSnapshot?, projectPath: String, branch: String?
   ) -> GitHubPullRequest? {
-    guard let snapshot, snapshot.state == .ready, !snapshot.isStale,
+    guard let snapshot,
       case .session(let path, let observedBranch, _) = snapshot.target,
-      let branch, branch == observedBranch,
+      let branch, !branch.isEmpty, observedBranch?.utf8.elementsEqual(branch.utf8) == true,
       WorktreeModuleResolver.normalizedDirectoryPath(path) == WorktreeModuleResolver.normalizedDirectoryPath(projectPath),
-      snapshot.pullRequest?.headRefName == branch
+      let request = snapshot.pullRequest, request.headRefName.utf8.elementsEqual(branch.utf8)
     else { return nil }
-    return snapshot.pullRequest
+    return request
+  }
+}
+
+/// PR information from the shared observation of this session's branch.
+struct SessionPullRequestPresentation: Equatable {
+  let title: String
+  let checksLabel: String
+  let destination: URL?
+  let offersMergeReview: Bool
+
+  var linkTitle: String {
+    offersMergeReview ? "Review merge on GitHub" : "Open PR"
+  }
+
+  init(request: GitHubPullRequest, snapshot: GitHubPRObservationSnapshot) {
+    let isCurrent = snapshot.state == .ready && snapshot.lastRefreshedAt != nil
+    title = isCurrent ? Self.publicationLabel(request) : "PR #\(request.number)"
+    destination = Self.browserURL(for: request)
+    if snapshot.state.isRefreshing {
+      checksLabel = "Refreshing CI…"
+      offersMergeReview = false
+      return
+    }
+    // The embedded rollup and head arrive together. Separate fallback check
+    // results may have been fetched after GitHub advanced the branch.
+    guard isCurrent, let head = request.headRefOid, !head.isEmpty,
+      let checks = request.statusCheckRollup
+    else {
+      checksLabel = "CI unavailable"
+      offersMergeReview = false
+      return
+    }
+    let summary = GitHubCISummary(checks: checks)
+    let hasUnknownOutcome = checks.contains(where: \.hasUnknownOutcome)
+    switch summary.overallStatus {
+    case .failure: checksLabel = "CI failing"
+    case .pending: checksLabel = "CI running"
+    case .success, .none:
+      if hasUnknownOutcome {
+        checksLabel = "CI unavailable"
+      } else if summary.passed > 0 {
+        checksLabel = "CI passed"
+      } else {
+        checksLabel = summary.total == 0 ? "No CI checks" : "CI skipped"
+      }
+    }
+    offersMergeReview = destination != nil
+      && request.stateKind == .open && !request.isDraft
+      && request.mergeStateStatus?.uppercased() == "CLEAN"
+      && request.mergeabilityKind == .mergeable
+      && request.reviewDecisionKind != .changesRequested
+      && request.reviewDecisionKind != .reviewRequired
+      && summary.failed == 0 && summary.pending == 0 && !hasUnknownOutcome
+  }
+
+  private static func browserURL(for request: GitHubPullRequest) -> URL? {
+    guard GitHubPullRequestURLReference(urlString: request.url)?.number == request.number,
+      let url = URL(string: request.url), url.scheme == "https"
+    else { return nil }
+    return url
   }
 
   private static func publicationLabel(_ pr: GitHubPullRequest) -> String {

@@ -179,7 +179,7 @@ enum ReviewsTableRows {
   private static func textValue(_ row: GitHubReviewTableRow, column: ReviewsTableColumn) -> String? {
     switch column {
     case .title: return row.title
-    case .status: return row.status
+    case .status: return ReviewsTableRowPresentation.projectStatus(for: row.pullRequest).shown ?? ""
     case .repository: return row.repository
     case .author: return row.author
     case .session: return row.sessionSortValue
@@ -230,7 +230,7 @@ struct ReviewsTableRowPresentation: Equatable {
   let priority: String?
   let isUrgent: Bool
   let checks: PullRequestChecksState?
-  let isDraft: Bool
+  let draftTag: ReviewsTag?
   let sessionName: String?
   let sessionStatus: SessionStatusPresentation?
   /// Linked sessions beyond the first, shown as `+N`.
@@ -249,17 +249,22 @@ struct ReviewsTableRowPresentation: Equatable {
     repositoryFullName = pullRequest.repositoryNameWithOwner
     author = pullRequest.authorLogin ?? "unknown"
     age = PullRequestRowPresentation.age(from: pullRequest.updatedAt, now: now)
-    status = Self.nonEmpty(pullRequest.projectStatus)
+    let projectStatus = Self.projectStatus(for: pullRequest)
+    status = projectStatus.shown
     priority = Self.nonEmpty(pullRequest.projectPriority)
     isUrgent = GitHubReviewRecommendation.isUrgent(pullRequest.projectPriority)
     self.checks = PullRequestChecksState(checks)
-    isDraft = pullRequest.isDraft
+    draftTag = pullRequest.isDraft
+      ? ReviewsTag(
+        text: "Draft", tone: .neutral, kind: .draft,
+        sourceDetail: projectStatus.duplicateDraft.map { "GitHub Project status: \($0)" })
+      : nil
     let link = row.sessionLinks.first
     sessionName = link?.displayName
     sessionStatus = link.map { SessionStatusPresentation(status: $0.status, isPending: $0.isPending) }
     extraSessionCount = max(0, row.sessionLinks.count - 1)
     accessibilityValue = [
-      isDraft ? "Draft" : nil,
+      draftTag?.text,
       status,
       priority.map { "\($0) priority" },
       "by \(author)",
@@ -282,6 +287,16 @@ struct ReviewsTableRowPresentation: Equatable {
     else { return nil }
     return trimmed
   }
+
+  static func projectStatus(
+    for pullRequest: GitHubProjectPullRequest
+  ) -> (shown: String?, duplicateDraft: String?) {
+    guard let raw = pullRequest.projectStatus, let status = nonEmpty(raw) else { return (nil, nil) }
+    if pullRequest.isDraft, PullRequestDetailPresentation.equivalentStatus(status, "Draft") {
+      return (nil, raw)
+    }
+    return (status, nil)
+  }
 }
 
 // MARK: - Keyboard selection
@@ -295,5 +310,18 @@ enum ReviewsTableSelection {
       return delta >= 0 ? ids.first : ids.last
     }
     return ids[min(max(index + delta, 0), ids.count - 1)]
+  }
+
+  static func openDetail(
+    selectedID: String?, closedID: String?, in visible: [GitHubProjectPullRequest]
+  ) -> GitHubProjectPullRequest? {
+    guard let selectedID, selectedID != closedID else { return nil }
+    return visible.first { $0.id == selectedID }
+  }
+
+  /// Return opens the selected row if it's visible, otherwise the first row.
+  static func detailTarget(from selectedID: String?, in ids: [String]) -> String? {
+    guard let selectedID, ids.contains(selectedID) else { return ids.first }
+    return selectedID
   }
 }
