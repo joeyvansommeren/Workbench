@@ -44,6 +44,11 @@ struct SessionResultEditor: View {
             Button("Add alternative") { result.alternatives.append(SessionResultAlternative(name: "", destination: "")) }
           }
         }
+        if ResultFilePathBase.applies(to: result.destination)
+          || result.alternatives.contains(where: { ResultFilePathBase.applies(to: $0.destination) })
+        {
+          pathBasePicker("Relative result and alternative paths", selection: $result.filePathBase)
+        }
         Section("Repository launch recipe (optional)") {
           Text("Reused in this repository. Commands run only when you open a result that needs its server.")
             .font(.caption).foregroundStyle(.secondary)
@@ -51,6 +56,9 @@ struct SessionResultEditor: View {
           TextField("Executable", text: $recipe.executable)
           TextField("Arguments — one per line", text: $argumentLines, axis: .vertical)
           TextField("Default exact URL or path", text: $recipe.destination)
+          if ResultFilePathBase.applies(to: recipe.destination) {
+            pathBasePicker("Relative default path", selection: $recipe.filePathBase)
+          }
           TextField("Required state", text: $recipe.expectedState, axis: .vertical)
           TextField("Native .app target (relative to working directory)", text: Binding(
             get: { recipe.nativeTarget ?? "" }, set: { recipe.nativeTarget = $0.isEmpty ? nil : $0 }))
@@ -77,5 +85,13 @@ struct SessionResultEditor: View {
         .disabled(isSaving || result.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
       }.padding()
     }.frame(width: 620, height: 650)
+  }
+
+  private func pathBasePicker(_ title: String, selection: Binding<ResultFilePathBase?>) -> some View {
+    Picker(title, selection: selection) {
+      Text("Find existing file").tag(nil as ResultFilePathBase?)
+      Text("Recipe working directory").tag(ResultFilePathBase.recipeDirectory as ResultFilePathBase?)
+      Text("Worktree root").tag(ResultFilePathBase.worktreeRoot as ResultFilePathBase?)
+    }
   }
 }

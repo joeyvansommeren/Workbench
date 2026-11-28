@@ -81,7 +81,7 @@ struct SessionResultView: View {
               Task { await model.open(result: result ?? draft, destination: destination) }
             }
             .disabled(model.isOpening)
-            Button("Edit launch recipe") { editing = true }
+            Button("Edit result and recipe") { editing = true }
           }
         }
         if library.isLoaded, let destination = model.restartDestination {

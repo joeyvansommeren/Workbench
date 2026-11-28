@@ -1,5 +1,15 @@
 import Foundation
 
+enum ResultFilePathBase: String, Codable, Hashable, Sendable {
+  case recipeDirectory
+  case worktreeRoot
+
+  static func applies(to destination: String) -> Bool {
+    let value = destination.trimmingCharacters(in: .whitespacesAndNewlines)
+    return !value.isEmpty && !value.hasPrefix("/") && URL(string: value)?.scheme == nil
+  }
+}
+
 struct ProjectLaunchRecipe: Codable, Equatable, Sendable {
   var repositoryPath: String
   var workingSubdirectory = ""
@@ -9,6 +19,8 @@ struct ProjectLaunchRecipe: Codable, Equatable, Sendable {
   var expectedState = ""
   /// Optional for compatibility with recipes saved before native targets were supported.
   var nativeTarget: String?
+  /// Older records leave the base unspecified.
+  var filePathBase: ResultFilePathBase? = .recipeDirectory
 
   func workingPath(in worktreePath: String) throws -> String {
     let root = URL(fileURLWithPath: worktreePath).standardizedFileURL.resolvingSymlinksInPath()
@@ -20,9 +32,12 @@ struct ProjectLaunchRecipe: Codable, Equatable, Sendable {
     return candidate.path
   }
 
-  func nativeBuildURL(in worktreePath: String, destination: String) throws -> URL {
+  func nativeBuildURL(
+    in worktreePath: String, destination: String, filePathBase: ResultFilePathBase? = .recipeDirectory
+  ) throws -> URL {
     let path = try workingPath(in: worktreePath)
-    let url = try Self.destinationURL(destination, projectPath: worktreePath, relativeTo: path)
+    let url = try Self.savedDestinationURL(
+      destination, projectPath: worktreePath, workingPath: path, filePathBase: filePathBase)
     guard url.isFileURL, url.pathExtension.lowercased() == "app" else {
       throw ResultLaunchError.unsupportedNativeTarget
     }
@@ -33,6 +48,22 @@ struct ProjectLaunchRecipe: Codable, Equatable, Sendable {
         || FileManager.default.fileExists(atPath: url.appendingPathComponent("Info.plist").path)
     else { throw ResultLaunchError.missingFile }
     return url
+  }
+
+  static func savedDestinationURL(
+    _ value: String, projectPath: String, workingPath: String, filePathBase: ResultFilePathBase?
+  ) throws -> URL {
+    let preferred = try destinationURL(
+      value, projectPath: projectPath, relativeTo: filePathBase == .worktreeRoot ? nil : workingPath)
+    // Legacy records may predate or postdate the change to recipe-relative paths.
+    guard filePathBase == nil, preferred.isFileURL,
+      let rootRelative = try? destinationURL(value, projectPath: projectPath),
+      rootRelative.path != preferred.path, FileManager.default.fileExists(atPath: rootRelative.path)
+    else { return preferred }
+    guard !FileManager.default.fileExists(atPath: preferred.path) else {
+      throw ResultLaunchError.ambiguousFilePath
+    }
+    return rootRelative
   }
 
   static func destinationURL(_ value: String, projectPath: String, relativeTo workingPath: String? = nil) throws -> URL {
@@ -56,6 +87,7 @@ struct ProjectLaunchRecipe: Codable, Equatable, Sendable {
 
 enum ResultLaunchError: LocalizedError, Equatable {
   case outsideWorkspace, noDestination, unsupportedDestination, missingFile, unreachable, stale, unavailableStore, unsupportedNativeTarget
+  case ambiguousFilePath
   case redirected(String)
   var errorDescription: String? {
     switch self {
@@ -65,6 +97,7 @@ enum ResultLaunchError: LocalizedError, Equatable {
     case .noDestination: "Add the exact result URL or a file path."
     case .unsupportedDestination: "Use an HTTP URL or a file inside this worktree."
     case .missingFile: "The result file is missing. Build it or edit its path."
+    case .ambiguousFilePath: "This saved path matches two files. Edit the result or recipe and choose where its relative paths start."
     case .unreachable: "The result is not reachable. Start its server, retry, or edit the recipe."
     case .stale: "The source changed. Review and save the result again before accepting it."
     case .unavailableStore: "Result storage is unavailable. Restart Workbench and try again."

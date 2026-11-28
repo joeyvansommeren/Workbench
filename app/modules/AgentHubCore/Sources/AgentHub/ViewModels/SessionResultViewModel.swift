@@ -87,7 +87,8 @@ final class SessionResultViewModel {
           let workingPath = try validatedRecipe.workingPath(in: source.worktreePath)
           if !validatedRecipe.destination.isEmpty {
             _ = try ProjectLaunchRecipe.destinationURL(
-              validatedRecipe.destination, projectPath: source.worktreePath, relativeTo: workingPath)
+              validatedRecipe.destination, projectPath: source.worktreePath,
+              relativeTo: validatedRecipe.filePathBase == .worktreeRoot ? nil : workingPath)
           }
         }
       }
@@ -133,11 +134,15 @@ final class SessionResultViewModel {
       if error != nil { throw ResultLaunchError.unavailableStore }
       let fallback = result.kind == .native ? recipe?.nativeTarget ?? "" : recipe?.destination ?? ""
       let destination = override ?? (result.destination.isEmpty ? fallback : result.destination)
+      var filePathBase = result.filePathBase
+      if override == nil, result.destination.isEmpty {
+        filePathBase = result.kind == .native ? .recipeDirectory : recipe?.filePathBase
+      }
       requestedDestination = destination
       let root = source?.worktreePath ?? result.projectPath
       if result.kind == .native {
         let nativeRecipe = recipe ?? ProjectLaunchRecipe(repositoryPath: source?.repositoryPath ?? root)
-        let target = try nativeRecipe.nativeBuildURL(in: root, destination: destination)
+        let target = try nativeRecipe.nativeBuildURL(in: root, destination: destination, filePathBase: filePathBase)
         try Task.checkCancellation()
         opener.reveal(target)
         launchMessage = "Revealed the requested build. Its version and starting state are not verified."
@@ -145,7 +150,8 @@ final class SessionResultViewModel {
         return
       }
       let workingPath = try recipe?.workingPath(in: root) ?? root
-      let url = try ProjectLaunchRecipe.destinationURL(destination, projectPath: root, relativeTo: workingPath)
+      let url = try ProjectLaunchRecipe.savedDestinationURL(
+        destination, projectPath: root, workingPath: workingPath, filePathBase: filePathBase)
       var launchRecipe = recipe
       launchRecipe?.destination = url.absoluteString
       if let launchRecipe, !launchRecipe.executable.isEmpty, !url.isFileURL,

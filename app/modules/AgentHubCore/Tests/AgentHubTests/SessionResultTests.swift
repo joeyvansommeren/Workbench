@@ -28,6 +28,18 @@ struct SessionResultTests {
     #expect(result.freshness(comparedTo: "some-head") == .unknown)
     #expect(result.freshness(comparedTo: nil) == .unknown)
   }
+
+  @Test func oldResultWithoutAFilePathBaseStillDecodes() throws {
+    var result = SessionResult(provider: .claude, sessionID: "s", projectPath: "/tmp/work")
+    result.destination = "web/result.html"
+    let encoded = try JSONEncoder().encode(result)
+    var oldPayload = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    oldPayload.removeValue(forKey: "filePathBase")
+    let decoded = try JSONDecoder().decode(SessionResult.self, from: JSONSerialization.data(withJSONObject: oldPayload))
+    #expect(decoded.destination == result.destination)
+    #expect(decoded.filePathBase == nil)
+    #expect(try JSONDecoder().decode(SessionResult.self, from: encoded).filePathBase == .recipeDirectory)
+  }
 }
 
 struct ProjectLaunchRecipeTests {
@@ -35,6 +47,7 @@ struct ProjectLaunchRecipeTests {
     let json = #"{"repositoryPath":"/tmp/main","workingSubdirectory":"web","executable":"bun","arguments":["run","dev"],"destination":"http://localhost:3000/settings?mode=edit#dialog","expectedState":"Log in first"}"#
     let recipe = try JSONDecoder().decode(ProjectLaunchRecipe.self, from: Data(json.utf8))
     #expect(recipe.nativeTarget == nil)
+    #expect(recipe.filePathBase == nil)
     #expect(recipe.expectedState == "Log in first")
     #expect(try JSONDecoder().decode(ProjectLaunchRecipe.self, from: JSONEncoder().encode(recipe)) == recipe)
   }
