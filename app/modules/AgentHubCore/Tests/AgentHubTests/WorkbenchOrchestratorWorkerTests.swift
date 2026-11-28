@@ -17,6 +17,18 @@ struct WorkbenchOrchestratorWorkerTests {
     #expect(await driver.starts.isEmpty)
   }
 
+  @Test("Cancellation during preflight cannot start a provider or request approval",
+    arguments: [false, true])
+  func cancelledAuthorization(throwsAfterCancellation: Bool) async throws {
+    let driver = FixtureProviderDriver(provider: .codex)
+    let worker = WorkbenchOrchestratorWorker(worktrees: WorktreeManagementService(),
+      authorizer: CancellingAuthorizer(throwsAfterCancellation: throwsAfterCancellation), providers: [driver])
+    let launch = try makeLaunch(repositoryPath: "/not-a-real-repo", worktreePath: "/not-a-real-checkout")
+    let observation = try await Task { try await worker.launch(launch) }.value
+    #expect(observation == .stopped)
+    #expect(await driver.starts.isEmpty)
+  }
+
   @Test("An unavailable or ambiguous provider never falls back to an installed provider")
   func noFallback() async throws {
     let driver = FixtureProviderDriver(provider: .claude)
@@ -157,6 +169,16 @@ private struct FixtureAuthorizer: OrchestratorWorkerAuthorizing {
   let authorization: OrchestratorWorkerAuthorization?
   func authorizeWorker(_ launch: OrchestratorWorkerLaunch)
     -> OrchestratorWorkerAuthorization? { authorization }
+}
+
+private struct CancellingAuthorizer: OrchestratorWorkerAuthorizing {
+  let throwsAfterCancellation: Bool
+
+  func authorizeWorker(_ launch: OrchestratorWorkerLaunch) throws -> OrchestratorWorkerAuthorization? {
+    withUnsafeCurrentTask { $0?.cancel() }
+    if throwsAfterCancellation { throw CocoaError(.fileReadUnknown) }
+    return nil
+  }
 }
 
 private enum FixtureProviderError: Error, Equatable {

@@ -80,20 +80,21 @@ public actor WorkbenchOrchestratorWorker: OrchestratorWorkerLaunching {
     let path: String
     do {
       try Task.checkCancellation()
-      guard let granted = try await authorizer.authorizeWorker(launch),
+      let grant = try await authorizer.authorizeWorker(launch)
+      try Task.checkCancellation()
+      guard let granted = grant,
         Self.originMatches(granted.origin, snapshot: launch.snapshot)
       else { return .requiresAttention(.worktreeApprovalRequired) }
       authorization = granted
-      try Task.checkCancellation()
       path = try await resolvedLaunchPath(
         plan, reuse: authorization.reuseOwnedWorktree, isRetry: launch.attempt.predecessorID != nil)
+      try Task.checkCancellation()
       guard try currentCheckoutContainsBase(plan) else {
         return .requiresAttention(.worktreeApprovalRequired)
       }
       try Task.checkCancellation()
-    } catch is CancellationError {
-      return .stopped
     } catch {
+      if Task.isCancelled || error is CancellationError { return .stopped }
       // The provider has not been called. Correct the checkout or approval
       // instead of asking recovery to find a process that could not start.
       return .requiresAttention(.worktreeApprovalRequired)
