@@ -158,11 +158,13 @@ private final class ResultHealthProbe: NSObject, URLSessionDataDelegate, @unchec
 protocol ResultServerStarting {
   func start(recipe: ProjectLaunchRecipe, key: String, worktreePath: String) async throws
   func validate(recipe: ProjectLaunchRecipe, key: String, worktreePath: String) throws
+  func validatePort(recipe: ProjectLaunchRecipe, key: String, worktreePath: String) throws
   func restart(recipe: ProjectLaunchRecipe, key: String, worktreePath: String) async throws
 }
 
 extension ResultServerStarting {
   func validate(recipe: ProjectLaunchRecipe, key: String, worktreePath: String) throws {}
+  func validatePort(recipe: ProjectLaunchRecipe, key: String, worktreePath: String) throws {}
   func restart(recipe: ProjectLaunchRecipe, key: String, worktreePath: String) async throws {
     throw ResultRecipeError.notOwned
   }
@@ -173,6 +175,11 @@ struct ResultServerStarter: ResultServerStarting {
   func validate(recipe: ProjectLaunchRecipe, key: String, worktreePath: String) throws {
     let identity = try recipeIdentity(recipe, worktreePath: worktreePath)
     try DevServerManager.shared.validateRecipe(for: key, identity: identity)
+  }
+
+  func validatePort(recipe: ProjectLaunchRecipe, key: String, worktreePath: String) throws {
+    let identity = try recipeIdentity(recipe, worktreePath: worktreePath)
+    try DevServerManager.shared.validateRecipePort(for: key, identity: identity)
   }
 
   func start(recipe: ProjectLaunchRecipe, key: String, worktreePath: String) async throws {
@@ -192,13 +199,15 @@ struct ResultServerStarter: ResultServerStarting {
       throw ResultLaunchError.unsupportedDestination
     }
     return ResultServerRecipeIdentity(projectPath: path, executable: recipe.executable,
-      arguments: recipe.arguments, port: destination.port ?? (destination.scheme == "https" ? 443 : 80))
+      arguments: recipe.arguments, port: destination.port ?? (destination.scheme == "https" ? 443 : 80),
+      worktreePath: worktreePath)
   }
 
   private func launch(recipe: ProjectLaunchRecipe, key: String, worktreePath: String, restart: Bool) async throws {
     let identity = try recipeIdentity(recipe, worktreePath: worktreePath)
     try await DevServerManager.shared.startRecipe(for: key, projectPath: identity.projectPath,
-      executable: identity.executable, arguments: identity.arguments, port: identity.port, restart: restart)
+      executable: identity.executable, arguments: identity.arguments, port: identity.port, restart: restart,
+      worktreePath: identity.worktreePath)
     let state: DevServerState = DevServerManager.shared.state(for: key)
     if case .failed(let error) = state {
       throw NSError(domain: "ResultLaunch", code: 1, userInfo: [NSLocalizedDescriptionKey: error])
@@ -222,12 +231,15 @@ struct ResultDestinationOpener: ResultDestinationOpening {
 /// Only inputs that change the launched process belong in this identity; a URL route does not.
 struct ResultServerRecipeIdentity: Equatable, Sendable {
   let projectPath: String
+  let worktreePath: String
   let executable: String
   let arguments: [String]
   let port: Int
 
-  init(projectPath: String, executable: String, arguments: [String], port: Int) {
+  init(projectPath: String, executable: String, arguments: [String], port: Int, worktreePath: String? = nil) {
     self.projectPath = URL(fileURLWithPath: projectPath).resolvingSymlinksInPath().standardizedFileURL.path
+    self.worktreePath = URL(fileURLWithPath: worktreePath ?? projectPath)
+      .resolvingSymlinksInPath().standardizedFileURL.path
     self.executable = executable
     self.arguments = arguments
     self.port = port

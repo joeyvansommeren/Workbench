@@ -194,6 +194,7 @@ private final class ResultTestServer: ResultServerStarting {
   var restarts: [(ProjectLaunchRecipe, String, String)] = []
   var active: ResultServerRecipeIdentity?
   var ownsProcess = true
+  var portClaimAtOpen: Int?
   func validate(recipe: ProjectLaunchRecipe, key: String, worktreePath: String) throws {
     guard let active else { return }
     let target = try ProjectLaunchRecipe.destinationURL(recipe.destination, projectPath: worktreePath)
@@ -201,6 +202,9 @@ private final class ResultTestServer: ResultServerStarting {
       executable: recipe.executable, arguments: recipe.arguments, port: target.port ?? 80)
     _ = try DevServerManager.resultRecipeAction(state: .waitingForReady, active: active,
       requested: requested, ownsProcess: ownsProcess, restart: false)
+  }
+  func validatePort(recipe: ProjectLaunchRecipe, key: String, worktreePath: String) throws {
+    if let portClaimAtOpen { throw ResultRecipeError.portInUse(portClaimAtOpen) }
   }
   func restart(recipe: ProjectLaunchRecipe, key: String, worktreePath: String) async throws {
     guard ownsProcess else { throw ResultRecipeError.notOwned }
@@ -221,6 +225,26 @@ private final class ResultTestOpener: ResultDestinationOpening {
 
 @MainActor
 struct ResultLaunchViewModelTests {
+  @Test func rechecksPortOwnershipAfterHealthyResponse() async throws {
+    let store = ResultTestStore()
+    await store.saveProjectLaunchRecipe(ProjectLaunchRecipe(repositoryPath: "/tmp/main", executable: "bun",
+      arguments: ["dev"], destination: "http://localhost:3000/"))
+    let health = ResultTestHealth([true])
+    let server = ResultTestServer()
+    server.portClaimAtOpen = 3000
+    let opener = ResultTestOpener()
+    let model = SessionResultViewModel(recipeStore: store, sourceService: ResultTestSource(identity: "source"),
+      health: health, server: server, opener: opener)
+    let result = SessionResult(provider: .codex, sessionID: "s", projectPath: "/tmp/work")
+
+    await model.open(result: result)
+
+    #expect(await health.requested.count == 1)
+    #expect(model.error == ResultRecipeError.portInUse(3000).localizedDescription)
+    #expect(opener.urls.isEmpty)
+    #expect(server.launches.isEmpty)
+  }
+
   @Test func changedRecipeOffersExplicitRestartEvenWhenOldDestinationIsReachable() async throws {
     let store = ResultTestStore()
     let recipe = ProjectLaunchRecipe(repositoryPath: "/tmp/main", executable: "bun", arguments: ["new-dev"],

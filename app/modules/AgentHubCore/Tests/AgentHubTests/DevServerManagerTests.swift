@@ -191,8 +191,8 @@ struct DevServerManagerTests {
     #expect(manager.state(for: "worktree-b:result") == .idle)
     #expect(manager.state(for: "worktree-a") == .ready(url: url))
 
-    let same = ResultServerRecipeIdentity(projectPath: "/tmp/preview-a/", executable: "npm",
-      arguments: ["run", "dev"], port: 3000)
+    let same = ResultServerRecipeIdentity(projectPath: "/tmp/preview-a/web", executable: "npm",
+      arguments: ["run", "dev"], port: 3000, worktreePath: "/tmp/preview-a/")
     try manager.validateRecipe(for: "same-checkout:result", identity: same)
     manager.stopServer(for: "worktree-a")
     try manager.validateRecipe(for: "worktree-b:result", identity: other)
@@ -208,6 +208,21 @@ struct DevServerManagerTests {
     #expect(manager.state(for: "first") == .ready(url: url))
     manager.connectToExistingServer(for: "shared", url: url, projectPath: "/tmp/preview-a")
     #expect(manager.state(for: "shared") == .ready(url: url))
+  }
+
+  @Test("Preview sessions at a worktree root and its launch subdirectory share a port claim")
+  func checkoutClaimUsesGitRoot() throws {
+    let manager = DevServerManager()
+    let url = try #require(URL(string: "http://localhost:3000"))
+    let root = try makeProjectFixture(packageJSON: "{}")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let web = root.appendingPathComponent("web", isDirectory: true)
+    try FileManager.default.createDirectory(at: web, withIntermediateDirectories: true)
+    try "gitdir: /tmp/fixture-worktree".write(to: root.appendingPathComponent(".git"),
+      atomically: true, encoding: .utf8)
+    manager.connectToExistingServer(for: "web", url: url, projectPath: web.path)
+    manager.connectToExistingServer(for: "root", url: url, projectPath: root.path)
+    #expect(manager.state(for: "root") == .ready(url: url))
   }
 
   private func makeProjectFixture(packageJSON: String) throws -> URL {

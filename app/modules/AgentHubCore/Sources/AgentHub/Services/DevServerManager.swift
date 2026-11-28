@@ -37,6 +37,7 @@ public final class DevServerManager {
   private var outputPipes: [String: (stdout: Pipe, stderr: Pipe)] = [:]
   private var readinessTasks: [String: Task<Void, Never>] = [:]
   private var assignedPorts: [String: Int] = [:]
+  private var serverWorktreePaths: [String: String] = [:]
   private var retiringProcesses: [Int: Process] = [:]
   private var launchAttempts: [String: UUID] = [:]
   private var externalServers: Set<String> = []
@@ -58,7 +59,8 @@ public final class DevServerManager {
       return
     }
     let path = projectPath.map(Self.previewPath)
-    if let path, portBelongsToOtherCheckout(port, from: key, projectPath: path) {
+    let checkout = path.map(Self.previewWorktreePath)
+    if let checkout, portBelongsToOtherCheckout(port, from: key, worktreePath: checkout) {
       failServer(for: key, error: ResultRecipeError.portInUse(port).localizedDescription)
       return
     }
@@ -70,6 +72,7 @@ public final class DevServerManager {
     AppLogger.devServer.info("[DevServerManager] Connecting key=\(key) to agent's server at \(normalizedURL.absoluteString)")
     externalServers.insert(key)
     serverProjectPaths[key] = path
+    serverWorktreePaths[key] = checkout
     assignedPorts[key] = port
     servers[key] = .ready(url: normalizedURL)
   }
@@ -86,7 +89,8 @@ public final class DevServerManager {
   }
 
   /// Internal overload that allows bypassing framework auto-detection (used for Storybook).
-  func startServer(for key: String, projectPath: String, forceFramework: ProjectFramework?, recipe: DetectedProject? = nil) async {
+  func startServer(for key: String, projectPath: String, forceFramework: ProjectFramework?,
+    recipe: DetectedProject? = nil, worktreePath: String? = nil) async {
     // Guard: already in an active state
     switch servers[key] {
     case .ready, .starting, .waitingForReady, .detecting, .stopping:
@@ -104,12 +108,13 @@ public final class DevServerManager {
     servers[key] = .detecting
 
     // 1. Detect project type (off main thread for file I/O)
-    let detected = await Task.detached { [projectPath, forceFramework, recipe] in
-      if let recipe { return recipe }
+    let (detected, checkout) = await Task.detached { [projectPath, forceFramework, recipe, worktreePath] in
+      let checkout = worktreePath.map(Self.previewPath) ?? Self.previewWorktreePath(projectPath)
+      if let recipe { return (recipe, checkout) }
       if let framework = forceFramework {
-        return DevServerManager.detectProject(at: projectPath, framework: framework)
+        return (DevServerManager.detectProject(at: projectPath, framework: framework), checkout)
       }
-      return DevServerManager.detectProject(at: projectPath)
+      return (DevServerManager.detectProject(at: projectPath), checkout)
     }.value
 
     // 2. Find executable
@@ -148,6 +153,7 @@ public final class DevServerManager {
     }
 
     assignedPorts[key] = port
+    serverWorktreePaths[key] = checkout
 
     AppLogger.devServer.info(
       "[DevServerManager] Starting \(detected.framework.rawValue) server for key=\(key) at \(projectPath) on port \(port)"
@@ -197,7 +203,11 @@ public final class DevServerManager {
   /// A changed recipe needs an explicit restart. Unknown/external servers are never stopped here.
   func validateRecipe(for key: String, identity: ResultServerRecipeIdentity) throws {
     _ = try recipeAction(for: key, identity: identity, restart: false)
-    if portBelongsToOtherCheckout(identity.port, from: key, projectPath: identity.projectPath) {
+    try validateRecipePort(for: key, identity: identity)
+  }
+
+  func validateRecipePort(for key: String, identity: ResultServerRecipeIdentity) throws {
+    if portBelongsToOtherCheckout(identity.port, from: key, worktreePath: identity.worktreePath) {
       throw ResultRecipeError.portInUse(identity.port)
     }
   }
@@ -234,9 +244,9 @@ public final class DevServerManager {
 
   /// Explicit saved recipes share the same lifecycle and managed-process registry.
   func startRecipe(for key: String, projectPath: String, executable: String, arguments: [String],
-    port: Int, restart: Bool = false) async throws {
+    port: Int, restart: Bool = false, worktreePath: String? = nil) async throws {
     let identity = ResultServerRecipeIdentity(projectPath: projectPath, executable: executable,
-      arguments: arguments, port: port)
+      arguments: arguments, port: port, worktreePath: worktreePath)
     let action = try recipeAction(for: key, identity: identity, restart: restart)
     if action == .reuse { return }
     guard !occupiedPorts(excluding: key).contains(port),
@@ -246,22 +256,28 @@ public final class DevServerManager {
       let previous = processes[key]
       stopServer(for: key)
       // Let the old listener release its port before the replacement starts.
+      let attempt = UUID()
+      launchAttempts[key] = attempt
       servers[key] = .stopping
       defer {
-        if servers[key] == .stopping { servers[key] = .idle }
+        if launchAttempts[key] == attempt {
+          launchAttempts.removeValue(forKey: key)
+          if servers[key] == .stopping { servers[key] = .idle }
+        }
       }
       for _ in 0..<30 {
         guard previous?.isRunning == true else { break }
         try await Task.sleep(for: .milliseconds(100))
       }
-      guard previous?.isRunning != true, servers[key] == .stopping,
+      guard launchAttempts[key] == attempt, previous?.isRunning != true, servers[key] == .stopping,
         !externalServers.contains(key) else { throw ResultRecipeError.notOwned }
       servers[key] = .idle
     }
     resultRecipes[key] = identity
     let recipe = DetectedProject(framework: .unknown, command: executable, arguments: arguments,
       defaultPort: port, readinessPatterns: [], allowsPortInjection: false)
-    await startServer(for: key, projectPath: projectPath, forceFramework: nil, recipe: recipe)
+    await startServer(for: key, projectPath: projectPath, forceFramework: nil, recipe: recipe,
+      worktreePath: identity.worktreePath)
   }
 
   /// Stops the server for a given key (session ID or project path).
@@ -272,6 +288,7 @@ public final class DevServerManager {
       externalServers.remove(key)
       assignedPorts.removeValue(forKey: key)
       serverProjectPaths.removeValue(forKey: key)
+      serverWorktreePaths.removeValue(forKey: key)
       servers[key] = .idle
       return
     }
@@ -317,6 +334,7 @@ public final class DevServerManager {
     logAction: String
   ) {
     launchAttempts.removeValue(forKey: key)
+    serverWorktreePaths.removeValue(forKey: key)
     resultRecipes.removeValue(forKey: key)
     readinessTasks[key]?.cancel()
     readinessTasks.removeValue(forKey: key)
@@ -538,10 +556,10 @@ public final class DevServerManager {
     return occupied
   }
 
-  private func portBelongsToOtherCheckout(_ port: Int, from key: String, projectPath: String) -> Bool {
+  private func portBelongsToOtherCheckout(_ port: Int, from key: String, worktreePath: String) -> Bool {
     retiringProcesses[port]?.isRunning == true || assignedPorts.contains { otherKey, assignedPort in
       otherKey != key && assignedPort == port && holdsPort(otherKey)
-        && serverProjectPaths[otherKey] != projectPath
+        && serverWorktreePaths[otherKey] != worktreePath
     }
   }
 
@@ -549,8 +567,13 @@ public final class DevServerManager {
     externalServers.contains(key) || processes[key]?.isRunning == true
   }
 
-  private static func previewPath(_ path: String) -> String {
+  private nonisolated static func previewPath(_ path: String) -> String {
     URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+  }
+
+  private nonisolated static func previewWorktreePath(_ path: String) -> String {
+    let canonical = previewPath(path)
+    return TerminalFileOpenProjectResolver.gitRoot(containing: canonical) ?? canonical
   }
 
   private nonisolated static func isPortAvailable(_ port: Int) -> Bool {
