@@ -151,6 +151,75 @@ struct OrchestratorMetadataStoreTests {
 }
 
 extension OrchestratorMetadataStoreTests {
+  @Test("Saved threads appear only beside their exact orchestrator session")
+  func threadPaneSnapshotMatchesMainSession() async throws {
+    let fixture = try Fixture()
+    defer { fixture.cleanUp() }
+    let metadata = try SessionMetadataStore(path: fixture.metadataPath)
+    let workflows = try AgentWorkflowStore(path: fixture.workflowPath)
+    let (run, request) = try fixture.run(ticketKey: "長いチケット名 TES-313")
+    let providers = try #require(run.providers)
+    let main = try OrchestratorThread(id: UUID(), runID: run.id, role: .orchestrator,
+      provider: providers.orchestrator, pendingLaunchID: UUID())
+    let binding = try OrchestratorSessionIdentity(provider: main.provider, sessionID: "main")
+    try await metadata.createOrchestratorRun(run)
+    try await metadata.recordOrchestratorThread(main)
+    try await metadata.bindOrchestratorThread(id: main.id, pendingLaunchID: main.pendingLaunchID, session: binding)
+    #expect(try await metadata.orchestratorThreadSnapshot(for: binding) == nil)
+
+    _ = try await OrchestratorAllocationCoordinator(metadata: metadata, workflows: workflows).allocate(request)
+    let reviewer = try OrchestratorThread(id: UUID(), runID: run.id, itemID: request.itemID, role: .reviewer,
+      provider: providers.reviewer, pendingLaunchID: UUID())
+    let reviewBinding = try OrchestratorSessionIdentity(provider: reviewer.provider, sessionID: "review")
+    try await metadata.recordOrchestratorThread(reviewer)
+    try await metadata.bindOrchestratorThread(id: reviewer.id, pendingLaunchID: reviewer.pendingLaunchID, session: reviewBinding)
+    let coordinator = try OrchestratorThread(id: UUID(), runID: run.id, itemID: request.itemID,
+      role: .ticketCoordinator, provider: providers.coordinator, pendingLaunchID: UUID())
+    try await metadata.recordOrchestratorThread(coordinator)
+    try await metadata.closeOrchestratorThread(id: coordinator.id, reason: .cancelled)
+
+    let reopened = try SessionMetadataStore(path: fixture.metadataPath)
+    let wrongProvider = try OrchestratorSessionIdentity(provider: .claude, sessionID: binding.sessionID)
+    #expect(try await reopened.orchestratorThreadSnapshot(for: wrongProvider) == nil)
+    #expect(try await reopened.orchestratorThreadSnapshot(for: reviewBinding) == nil)
+    let snapshot = try #require(try await reopened.orchestratorThreadSnapshot(for: binding))
+    #expect(snapshot.items.map(\.id) == [request.itemID])
+    #expect(snapshot.threads.map(\.id) == [reviewer.id, coordinator.id])
+    #expect(snapshot.ticketKeys == [request.itemID: request.ticketKey])
+
+    let disconnected = OrchestratorThreadsPresentation(snapshot: snapshot) { _ in (false, nil) }
+    #expect(disconnected.count(.all) == 2)
+    #expect(disconnected.count(.open) == 1)
+    #expect(disconnected.count(.active) == 0)
+    #expect(disconnected.count(.closed) == 1)
+    #expect(disconnected.matching(.open, search: "チケット").first?.rows.first?.stateLabel == "Session unavailable")
+    #expect(disconnected.matching(.closed, search: "Coordinator").first?.rows.first?.stateLabel == "Cancelled")
+    #expect(disconnected.matching(.all, search: "missing title").isEmpty)
+    let working = OrchestratorThreadsPresentation(snapshot: snapshot) { _ in
+      (true, .init(status: .executingTool(name: "tests"), unread: true))
+    }
+    #expect(working.count(.active) == 1)
+    #expect(working.count(.open) == 1)
+    #expect(working.matching(.active, search: "").first?.rows.first?.thread.id == reviewer.id)
+    #expect(working.matching(.active, search: "").first?.rows.first?.observation?.unread == true)
+  }
+
+  @Test("The open target uses only a discovered exact session of the recorded provider")
+  func threadOpenTargetRequiresExactProviderAndSession() throws {
+    let codex = try OrchestratorSessionIdentity(provider: .codex, sessionID: "same-id")
+    let found = CLISession(id: "same-id", projectPath: "/codex")
+    let target = OrchestratorThreadSessionTarget(binding: codex) { provider, id in
+      provider == .codex && id == found.id ? found : nil
+    }
+    #expect(target?.provider == .codex)
+    #expect(target?.session == found)
+    #expect(OrchestratorThreadSessionTarget(binding: codex, lookup: { _, _ in nil }) == nil)
+    let otherID = CLISession(id: "other-id", projectPath: "/codex")
+    #expect(OrchestratorThreadSessionTarget(binding: codex, lookup: { _, _ in otherID }) == nil)
+    let unknown = try OrchestratorSessionIdentity(provider: .init(rawValue: "future-provider"), sessionID: found.id)
+    #expect(OrchestratorThreadSessionTarget(binding: unknown, lookup: { _, _ in found }) == nil)
+  }
+
   @Test("Unreadable intent and occupied operation ID do not block healthy recovery")
   func isolateJournalFailures() async throws {
     let fixture = try Fixture()
@@ -608,7 +677,7 @@ private struct Fixture {
   func run(
     issueID: String = "immutable-id", ticketRunID: UUID = UUID(),
     prerequisiteID: String? = nil, requestProvider: AgentProviderID? = nil, operationID: UUID = UUID(),
-    baseBranch: String = "main", approvedBaseBranch: String? = nil
+    baseBranch: String = "main", approvedBaseBranch: String? = nil, ticketKey: String = "TES-308"
   ) throws -> (OrchestratorRun, WorkflowAllocationRequest) {
     let source = try OrchestratorSourceIdentity(
       trackerID: "future-tracker", accountID: "opaque-account", scopeID: "workspace")
@@ -629,7 +698,7 @@ private struct Fixture {
     let request = try WorkflowAllocationRequest(
       operationID: operationID, runID: run.id, itemID: selection.id, issue: issue,
       ticketRunID: ticketRunID, branchRunID: UUID(), ticketCreatedEventID: UUID(),
-      branchCreatedEventID: UUID(), ticketKey: "TES-308", repositoryPath: "/repo",
+      branchCreatedEventID: UUID(), ticketKey: ticketKey, repositoryPath: "/repo",
       worktreePath: "/worktree", branchName: "topic", baseBranch: baseBranch, baseCommitID: "abc123",
       coordinatorProvider: provider, implementerProvider: requestProvider ?? provider, reviewerProvider: provider,
       createdAt: Date(timeIntervalSince1970: 100))

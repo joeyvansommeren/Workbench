@@ -2,6 +2,42 @@ import AgentWorkflowCore
 import Foundation
 import GRDB
 
+extension SessionMetadataStore: OrchestratorThreadSnapshotReading {
+  func orchestratorThreadSnapshot(for session: OrchestratorSessionIdentity) async throws
+    -> OrchestratorThreadSnapshot?
+  {
+    try await dbQueue.read { db in
+      let decoder = JSONDecoder()
+      guard let data = try Data.fetchOne(db, sql: """
+        SELECT payload FROM orchestrator_threads
+        WHERE providerID = ? AND sessionID = ? AND itemID IS NULL
+        """, arguments: [Data(session.provider.rawValue.utf8), Data(session.sessionID.utf8)])
+      else { return nil }
+      let main = try decoder.decode(OrchestratorThread.self, from: data)
+      guard main.role == .orchestrator, main.session == session,
+        let run = try Self.orchestratorRun(main.runID, in: db)
+      else { return nil }
+      let threads = try Self.orchestratorThreads(runID: run.id, in: db)
+        .filter { $0.itemID != nil && $0.runID == run.id }
+      guard !threads.isEmpty else { return nil }
+
+      let items = try Self.orchestratorItems(runID: run.id, in: db)
+      let requests = try Data.fetchAll(db, sql: """
+        SELECT request FROM orchestrator_operations
+        WHERE runID = ? AND allocated = 1 AND rejected = 0 ORDER BY rowid
+        """, arguments: [run.id.uuidString])
+      let selections = Dictionary(uniqueKeysWithValues: run.selection.map { ($0.id, $0.issue) })
+      var ticketKeys: [UUID: String] = [:]
+      for data in requests {
+        let request = try decoder.decode(WorkflowAllocationRequest.self, from: data)
+        guard request.runID == run.id, selections[request.itemID] == request.issue else { continue }
+        ticketKeys[request.itemID] = request.ticketKey
+      }
+      return OrchestratorThreadSnapshot(run: run, items: items, threads: threads, ticketKeys: ticketKeys)
+    }
+  }
+}
+
 extension SessionMetadataStore: OrchestratorMetadataStoring {
   public func createOrchestratorRun(_ run: OrchestratorRun) async throws {
     guard run.state == .draft, run.revision == 0, run.providers != nil, run.queueScope != nil else {

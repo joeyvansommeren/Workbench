@@ -14,6 +14,7 @@
 
 import AgentHubGitDiff
 import AgentHubGitHub
+import AgentWorkflowCore
 import SwiftUI
 
 struct SessionDetailView: View {
@@ -370,6 +371,10 @@ private struct SessionDetailContent: View {
   @State private var liveTerminalStatus: String?
   @State private var isDragging = false
   @State private var isSidePanelExpanded = false
+  @State private var threadSnapshot: OrchestratorThreadSnapshot?
+  @State private var threadRefresh = UUID()
+  @State private var threadRefreshFailed = false
+  @State private var showsOrchestratorEvidence = false
   @State private var sidePanelDiffModels = SidePanelDiffModelCache()
   @State private var showingNameSheet = false
   @State private var showingFilePicker = false
@@ -496,6 +501,7 @@ private struct SessionDetailContent: View {
   }
 
   private func openGitHubPanel() {
+    showsOrchestratorEvidence = true
     stateModel.setSidePanelSegment(.gitHub, for: item.id)
     if !shellModel.sidePanelVisible { shellModel.toggleSidePanel() }
   }
@@ -582,10 +588,7 @@ private struct SessionDetailContent: View {
             SessionResultView(session: session, provider: providerKind, agentHub: hubProvider,
               onTerminal: { contentModeBinding.wrappedValue = .terminal },
               onFiles: { contentModeBinding.wrappedValue = .editor },
-              onChecks: {
-                stateModel.setSidePanelSegment(.gitHub, for: item.id)
-                if !shellModel.sidePanelVisible { shellModel.toggleSidePanel() }
-              })
+              onChecks: openGitHubPanel)
           }
         }
           .frame(width: hidesContent ? 0 : nil)
@@ -633,6 +636,10 @@ private struct SessionDetailContent: View {
       }
       guard providerKind == .claude, AppleShellLaunchFlag.isEnabled else { return }
       claudeTheme = await ClaudeTUIThemeReader().currentTheme()
+    }
+    .task(id: threadRefresh) {
+      guard !item.isPending, let store = hubProvider?.metadataStore else { return }
+      await loadOrchestratorThreads(from: store)
     }
     .sheet(isPresented: $showingNameSheet) {
       NameSessionSheet(
@@ -760,11 +767,26 @@ private struct SessionDetailContent: View {
   /// Edits and Plan open by themselves when the agent produces them (legacy
   /// rules, `SidePanelAutoOpenTracker`), showing the side panel if hidden.
   private func openAutoSidePanelIfNeeded() {
-    guard let candidate = autoOpenCandidate else { return }
+    guard threadSnapshot == nil || showsOrchestratorEvidence,
+      let candidate = autoOpenCandidate else { return }
     let shown = shellModel.sidePanelVisible ? segmentBinding.wrappedValue : nil
     guard let segment = stateModel.autoOpen.decide(candidate, shownSegment: shown) else { return }
     stateModel.setSidePanelSegment(segment, for: item.id)
     if !shellModel.sidePanelVisible { shellModel.toggleSidePanel() }
+  }
+
+  private func loadOrchestratorThreads(from store: any OrchestratorThreadSnapshotReading) async {
+    do {
+      let provider: AgentProviderID = providerKind == .claude ? .claude : .codex
+      let identity = try OrchestratorSessionIdentity(provider: provider, sessionID: session.id)
+      let snapshot = try await store.orchestratorThreadSnapshot(for: identity)
+      guard !Task.isCancelled else { return }
+      threadSnapshot = snapshot
+      threadRefreshFailed = false
+    } catch {
+      guard !Task.isCancelled else { return }
+      threadRefreshFailed = true
+    }
   }
 
   private var sidePanelAvailability: SidePanelAvailability {
@@ -825,7 +847,30 @@ private struct SessionDetailContent: View {
         userDefaultsKey: AgentHubDefaults.sidePanelWidth
       ) {
         // Contents only: the container takes its width at once.
-        panel.wbPanelEntrance(
+        Group {
+          if let threadSnapshot, let hubProvider {
+            VStack(spacing: 0) {
+              Picker("Orchestrator side panel", selection: $showsOrchestratorEvidence) {
+                Text("Threads").tag(false)
+                Text("Evidence").tag(true)
+              }
+              .pickerStyle(.segmented)
+              .labelsHidden()
+              .padding(DesignTokens.Spacing.sm)
+              Divider()
+              if showsOrchestratorEvidence {
+                panel
+              } else {
+                OrchestratorThreadsPane(snapshot: threadSnapshot, agentHub: hubProvider,
+                  refreshFailed: threadRefreshFailed, refresh: { threadRefresh = UUID() })
+              }
+            }
+            .background(Color.wbSurfaceContent)
+          } else {
+            panel
+          }
+        }
+        .wbPanelEntrance(
           animates: shellModel.sidePanelEntrance.isPending,
           onAppearConsume: { shellModel.sidePanelEntrance.consume() }
         )
