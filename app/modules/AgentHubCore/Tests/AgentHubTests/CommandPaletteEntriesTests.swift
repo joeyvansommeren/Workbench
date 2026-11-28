@@ -105,7 +105,7 @@ struct CommandPaletteEntriesTests {
     #expect(entries.map(\.id) == ["session-starting", "session-c", "session-a", "session-b"])
   }
 
-  @Test("Empty query: four sessions, Go to, three commands")
+  @Test("Empty query shows sessions, destinations, and keyboard shortcut discovery")
   func idleList() {
     let sessions = (0..<6).map { session("s\($0)", "Session \($0)", status: .idle) }
     let entries = CommandPaletteEntries.build(query: "  ", sessions: sessions, pullRequests: [pullRequest])
@@ -113,12 +113,34 @@ struct CommandPaletteEntriesTests {
     #expect(entries.filter { $0.group == .pullRequests }.isEmpty)
     #expect(entries.filter { $0.group == .goTo }.map(\.title) == ["Sessions", "Reviews", "Jira", "Linear"])
     #expect(entries.filter { $0.group == .commands }.map(\.title) == [
-      "New session", "Resume session by ID", "Toggle side panel",
+      "New session", "Resume session by ID", "Toggle side panel", "Keyboard Shortcuts",
     ])
     // Groups appear in order.
     #expect(entries.map(\.group).reduce(into: [CommandPaletteGroup]()) { groups, group in
       if groups.last != group { groups.append(group) }
     } == [.sessions, .goTo, .commands])
+  }
+
+  @Test("Recent picks use the current data and appear once before the idle results")
+  func recentPicksResolveAgainstCurrentEntries() {
+    let sessions = [session("s1", "Renamed task", status: .idle), session("s2", "Other task", status: .idle)]
+    let recentIDs = ["pr-PR_1", "session-gone", "session-s1", "goto-linear"]
+    let idle = CommandPaletteEntries.results(
+      query: "  ", sessions: sessions, pullRequests: [pullRequest], recentEntryIDs: recentIDs,
+      activeEntryID: "session-s1").entries
+
+    let recent = idle.filter { $0.group == .recent }
+    #expect(recent.map(\.id) == ["pr-PR_1", "session-s1", "goto-linear"])
+    #expect(idle.first?.group == .recent)
+    #expect(recent[1].title == "Renamed task")
+    #expect(idle.filter { $0.group == .sessions }.map(\.id) == ["session-s2"])
+    #expect(Set(idle.map(\.id)).count == idle.count)
+    #expect(idle[CommandPaletteEntries.activeIndex(for: "session-s1", in: idle)].id == "session-s1")
+
+    let typed = CommandPaletteEntries.results(
+      query: "renamed", sessions: sessions, pullRequests: [], recentEntryIDs: recentIDs).entries
+    #expect(typed.map(\.id) == ["session-s1"])
+    #expect(typed.first?.group == .sessions)
   }
 
   @Test("A query matches title or meta, case-insensitively, across every group")
@@ -178,6 +200,9 @@ struct CommandPaletteEntriesTests {
     #expect(keysByTitle["New session"] == ["⌘", "N"])
     #expect(keysByTitle["Resume session by ID"] == ["⇧", "⌘", "R"])
     #expect(keysByTitle["Toggle side panel"] == ["⌥", "⌘", "0"])
+    #expect(keysByTitle["Keyboard Shortcuts"] == ["⌘", "/"])
+    #expect(CommandPaletteCommand.nextAttention.keys == ["⌘", "J"])
+    #expect(CommandPaletteCommand.previousAttention.keys == ["⇧", "⌘", "J"])
     #expect(CommandPaletteCommand.toggleSidebar.keys == ["⌃", "⌘", "S"])
     #expect(CommandPaletteCommand.openSettings.keys == ["⌘", ","])
     #expect(CommandPaletteCommand.switchAppearance.keys.isEmpty)
@@ -195,6 +220,11 @@ struct CommandPaletteEntriesTests {
     #expect(CommandPaletteCommand.resumeSessionByID.shortcut == .resumeSessionByID)
     #expect(CommandPaletteCommand.toggleSidebar.shortcut == .toggleSidebar)
     #expect(CommandPaletteCommand.toggleSidePanel.shortcut == .toggleSidePanel)
+    #expect(CommandPaletteCommand.keyboardShortcuts.shortcut == .keyboardShortcuts)
+    #expect(CommandPaletteCommand.nextAttention.shortcut == .nextAttention)
+    #expect(CommandPaletteCommand.previousAttention.shortcut == .previousAttention)
+    #expect(ShellShortcut.keyboardShortcuts.spokenKeys == "Command Slash")
+    #expect(ShellShortcut.previousAttention.spokenKeys == "Shift Command J")
     #expect(entries.first { $0.target == .destination(.reviews) }?.lead == .pullRequestGlyph)
   }
 
@@ -250,5 +280,24 @@ struct CommandPaletteEntriesTests {
     #expect(overlays.isPaletteOpen)
     overlays.closePalette()
     #expect(!overlays.isPaletteOpen)
+    overlays.openPalette()
+    overlays.showKeyboardShortcuts()
+    #expect(!overlays.isPaletteOpen)
+    #expect(overlays.isShortcutSheetOpen)
+  }
+
+  @Test("Recents retain four unique picks in order per window")
+  func recentPicksAreBoundedAndWindowLocal() throws {
+    let overlays = ShellOverlayModel()
+    let otherWindow = ShellOverlayModel()
+    let entries = CommandPaletteEntries.build(query: "", sessions: [], pullRequests: [])
+    let guide = try #require(entries.first { $0.target == .command(.keyboardShortcuts) })
+    for entry in entries.prefix(5) {
+      overlays.recordPick(entry)
+    }
+    overlays.recordPick(entries[2])
+    overlays.recordPick(guide)
+    #expect(overlays.recentEntryIDs == [entries[2].id, entries[4].id, entries[3].id, entries[1].id])
+    #expect(otherWindow.recentEntryIDs.isEmpty)
   }
 }

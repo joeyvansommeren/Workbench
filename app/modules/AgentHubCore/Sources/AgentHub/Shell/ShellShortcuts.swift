@@ -16,6 +16,9 @@ struct ShellShortcut: Equatable {
   let keyCaps: [String]
 
   static let nextAttention = ShellShortcut(key: "j", modifiers: .command, keyCaps: ["⌘", "J"])
+  static let previousAttention = ShellShortcut(
+    key: "j", modifiers: [.shift, .command], keyCaps: ["⇧", "⌘", "J"])
+  static let keyboardShortcuts = ShellShortcut(key: "/", modifiers: .command, keyCaps: ["⌘", "/"])
   static let newSession = ShellShortcut(key: "n", modifiers: .command, keyCaps: ["⌘", "N"])
   static let search = ShellShortcut(key: "k", modifiers: .command, keyCaps: ["⌘", "K"])
   static let resumeSessionByID = ShellShortcut(
@@ -26,10 +29,17 @@ struct ShellShortcut: Equatable {
     key: "0", modifiers: [.option, .command], keyCaps: ["⌥", "⌘", "0"])
   static let archiveCurrentSession = ShellShortcut(
     key: "a", modifiers: [.option, .command], keyCaps: ["⌥", "⌘", "A"])
-  /// Settings is bound by the system Settings scene; listed for the palette.
   /// Reload the Reviews table or the Sprint board on screen.
   static let refresh = ShellShortcut(key: "r", modifiers: .command, keyCaps: ["⌘", "R"])
+  /// Settings is bound by the system Settings scene.
   static let openSettings = ShellShortcut(key: ",", modifiers: .command, keyCaps: ["⌘", ","])
+
+  var spokenKeys: String { Self.spoken(keyCaps) }
+
+  static func spoken(_ keys: [String]) -> String {
+    let names = ["⌃": "Control", "⌥": "Option", "⇧": "Shift", "⌘": "Command", "/": "Slash", ",": "Comma"]
+    return keys.map { names[$0] ?? $0 }.joined(separator: " ")
+  }
 
   static func == (lhs: ShellShortcut, rhs: ShellShortcut) -> Bool {
     lhs.keyCaps == rhs.keyCaps

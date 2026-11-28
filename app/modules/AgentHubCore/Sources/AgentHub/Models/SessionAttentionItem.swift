@@ -77,7 +77,9 @@ enum SessionAttentionProjection {
     -> SessionAttentionItem?
   {
     guard !items.isEmpty else { return nil }
-    guard let id, let index = items.firstIndex(where: { $0.id == id }) else { return items.first }
+    guard let id, let index = items.firstIndex(where: { $0.id == id }) else {
+      return forward ? items.first : items.last
+    }
     return items[(index + (forward ? 1 : items.count - 1)) % items.count]
   }
 }

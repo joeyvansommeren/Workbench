@@ -3,8 +3,8 @@
 //  AgentHub
 //
 //  Pure builder for the new shell's command palette (prototype
-//  `paletteEntries()` / `renderPalette()`): Sessions, Pull requests, Go to and
-//  Commands, with status ordering, filtering and highlight ranges. No SwiftUI
+//  `paletteEntries()` / `renderPalette()`): Recent, Sessions, Pull requests,
+//  Go to and Commands, with status ordering, filtering and highlight ranges. No SwiftUI
 //  state, no providers: the view hands in plain snapshots.
 //
 
@@ -35,6 +35,7 @@ struct CommandPalettePullRequestInput: Equatable {
 // MARK: - Output
 
 enum CommandPaletteGroup: String, CaseIterable {
+  case recent = "Recent"
   case sessions = "Sessions"
   case pullRequests = "Pull requests"
   case goTo = "Go to"
@@ -46,6 +47,9 @@ enum CommandPaletteCommand: String, CaseIterable {
   case newSession
   case resumeSessionByID
   case toggleSidePanel
+  case keyboardShortcuts
+  case nextAttention
+  case previousAttention
   case toggleSidebar
   case openSettings
   case switchAppearance
@@ -55,6 +59,9 @@ enum CommandPaletteCommand: String, CaseIterable {
     case .newSession: return "New session"
     case .resumeSessionByID: return "Resume session by ID"
     case .toggleSidePanel: return "Toggle side panel"
+    case .keyboardShortcuts: return "Keyboard Shortcuts"
+    case .nextAttention: return "Next session that needs you"
+    case .previousAttention: return "Previous session that needs you"
     case .toggleSidebar: return "Toggle sidebar"
     case .openSettings: return "Open Settings"
     case .switchAppearance: return "Switch appearance"
@@ -66,6 +73,9 @@ enum CommandPaletteCommand: String, CaseIterable {
     case .newSession: return "plus"
     case .resumeSessionByID: return "arrow.clockwise"
     case .toggleSidePanel: return "sidebar.right"
+    case .keyboardShortcuts: return "keyboard"
+    case .nextAttention: return "arrow.down"
+    case .previousAttention: return "arrow.up"
     case .toggleSidebar: return "sidebar.left"
     case .openSettings: return "gearshape"
     case .switchAppearance: return "moon"
@@ -78,6 +88,9 @@ enum CommandPaletteCommand: String, CaseIterable {
     case .newSession: return .newSession
     case .resumeSessionByID: return .resumeSessionByID
     case .toggleSidePanel: return .toggleSidePanel
+    case .keyboardShortcuts: return .keyboardShortcuts
+    case .nextAttention: return .nextAttention
+    case .previousAttention: return .previousAttention
     case .toggleSidebar: return .toggleSidebar
     case .openSettings: return .openSettings
     case .switchAppearance: return nil
@@ -107,7 +120,7 @@ enum CommandPaletteTarget: Equatable {
 
 struct CommandPaletteEntry: Identifiable, Equatable {
   let id: String
-  let group: CommandPaletteGroup
+  var group: CommandPaletteGroup
   let lead: CommandPaletteLead
   let title: String
   /// Branch, or "repo #123"; empty for Go to and Commands.
@@ -139,7 +152,8 @@ struct CommandPaletteResults: Equatable {
 enum CommandPaletteEntries {
   /// With an empty query the palette shows a short list, as in the prototype.
   static let idleSessionLimit = 4
-  static let idleCommandLimit = 3
+  static let idleCommandLimit = 4
+  static let recentLimit = 4
 
   /// Explicit requests precede generic waiting, then running, thinking and inactive.
   /// Visual attention tint alone does not establish an actionable request.
@@ -178,6 +192,7 @@ enum CommandPaletteEntries {
     query: String,
     sessions: [CommandPaletteSessionInput],
     pullRequests: [CommandPalettePullRequestInput],
+    recentEntryIDs: [String] = [],
     activeEntryID: String? = nil,
     groupLimit: Int = typedGroupLimit
   ) -> CommandPaletteResults {
@@ -185,15 +200,23 @@ enum CommandPaletteEntries {
     let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
 
     guard !trimmed.isEmpty else {
+      let recent = recentEntryIDs.compactMap { id -> CommandPaletteEntry? in
+        guard var entry = all.first(where: { $0.id == id }) else { return nil }
+        entry.group = .recent
+        return entry
+      }
+      let recentIDs = Set(recent.map(\.id))
+      let remaining = all.filter { !recentIDs.contains($0.id) }
       func capped(_ group: CommandPaletteGroup, _ limit: Int) -> [CommandPaletteEntry] {
-        let members = all.filter { $0.group == group }
+        let members = remaining.filter { $0.group == group }
         return members.enumerated()
           .filter { $0.offset < limit || $0.element.id == activeEntryID }
           .map(\.element)
       }
       return CommandPaletteResults(
-        entries: capped(.sessions, idleSessionLimit)
-          + all.filter { $0.group == .goTo }
+        entries: recent
+          + capped(.sessions, idleSessionLimit)
+          + remaining.filter { $0.group == .goTo }
           + capped(.commands, idleCommandLimit),
         hiddenCounts: [:]
       )

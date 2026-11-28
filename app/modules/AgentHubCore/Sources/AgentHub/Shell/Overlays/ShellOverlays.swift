@@ -2,20 +2,21 @@
 //  ShellOverlays.swift
 //  AgentHub
 //
-//  The new shell's overlays, attached once at the window root: the command
-//  palette (⌘K, toolbar Search) and the New session sheet (⌘N, toolbar "+",
-//  palette, branch-row "+"). Per window, like the rest of the shell state.
+//  The new shell's palette, shortcut guide, and New session sheet.
+//  Per window, like the rest of the shell state.
 //
 
 import SwiftUI
 
-/// Per-window overlay state. Only the palette lives here; the New session
-/// request lives on the window's `SessionsActionCoordinator`, so any view with
+/// Per-window palette and shortcut guide state. The New session request
+/// lives on the window's `SessionsActionCoordinator`, so any view with
 /// `ShellSessionActions` can ask for the sheet.
 @MainActor
 @Observable
 final class ShellOverlayModel {
   private(set) var isPaletteOpen = false
+  private(set) var recentEntryIDs: [String] = []
+  var isShortcutSheetOpen = false
 
   func openPalette() {
     guard !isPaletteOpen else { return }
@@ -32,6 +33,21 @@ final class ShellOverlayModel {
   func togglePalette() {
     isPaletteOpen ? closePalette() : openPalette()
   }
+
+  func showKeyboardShortcuts() {
+    closePalette()
+    isShortcutSheetOpen = true
+  }
+
+  func recordPick(_ entry: CommandPaletteEntry) {
+    // The guide already has a fixed place in the Commands group.
+    guard entry.target != .command(.keyboardShortcuts) else { return }
+    recentEntryIDs.removeAll { $0 == entry.id }
+    recentEntryIDs.insert(entry.id, at: 0)
+    if recentEntryIDs.count > CommandPaletteEntries.recentLimit {
+      recentEntryIDs.removeLast()
+    }
+  }
 }
 
 /// Presents the palette and the New session sheet over the shell, and runs
@@ -44,6 +60,7 @@ struct ShellOverlayHost: ViewModifier {
   let navigationModel: SessionNavigationModel
   let onNewSession: () -> Void
   let onResumeSessionByID: () -> Void
+  let onNavigateAttention: (Bool) -> Void
 
   @Environment(\.openSettings) private var openSettings
   /// Set by "More options…"; presented once the sheet is gone (two sheets
@@ -63,6 +80,7 @@ struct ShellOverlayHost: ViewModifier {
             WorkbenchCommandPalette(
               sessions: paletteSessions,
               pullRequests: palettePullRequests,
+              recentEntryIDs: overlays.recentEntryIDs,
               onRun: run,
               onClose: { overlays.closePalette() }
             )
@@ -140,10 +158,11 @@ struct ShellOverlayHost: ViewModifier {
 
   // MARK: Running a pick
 
-  private func run(_ target: CommandPaletteTarget) {
+  private func run(_ entry: CommandPaletteEntry) {
+    overlays.recordPick(entry)
     overlays.closePalette()
     // Next turn: let the palette leave before a sheet or Settings opens.
-    DispatchQueue.main.async { perform(target) }
+    DispatchQueue.main.async { perform(entry.target) }
   }
 
   private func perform(_ target: CommandPaletteTarget) {
@@ -169,6 +188,9 @@ struct ShellOverlayHost: ViewModifier {
     switch command {
     case .newSession: onNewSession()
     case .resumeSessionByID: onResumeSessionByID()
+    case .keyboardShortcuts: overlays.showKeyboardShortcuts()
+    case .nextAttention: onNavigateAttention(true)
+    case .previousAttention: onNavigateAttention(false)
     case .toggleSidePanel: shellModel.toggleSidePanel()
     case .toggleSidebar: shellModel.toggleSidebar()
     case .openSettings: openSettings()

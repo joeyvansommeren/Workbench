@@ -58,6 +58,8 @@ struct SessionAttentionProjectionTests {
     ]
     #expect(SessionAttentionProjection.next(after: "a", in: items)?.id == "b")
     #expect(SessionAttentionProjection.next(after: "b", in: items)?.id == "a")
+    #expect(SessionAttentionProjection.next(after: "a", in: items, forward: false)?.id == "b")
+    #expect(SessionAttentionProjection.next(after: nil, in: items, forward: false)?.id == "b")
     #expect(SessionAttentionProjection.next(after: nil, in: []) == nil)
   }
   @Test func rawActivityAfterAcceptanceDoesNotInventAReviewRequest() {
@@ -191,7 +193,7 @@ struct SessionAttentionModelTests {
     window.select(.reviews)
     window.toggleSidebar()
     for expected in ["a", "b", "c", "d", "a"] {
-      model.navigateNext(after: nil, shellModel: window) { item in opened.append(item.id) }
+      model.navigate(after: nil, shellModel: window) { item in opened.append(item.id) }
       #expect(opened.last == expected)
       #expect(spoken.last == "Task \(expected), Permission needed · Bash")
       #expect(window.attentionTargetID == expected)
@@ -199,14 +201,20 @@ struct SessionAttentionModelTests {
     }
     #expect(spoken.count == opened.count)
     let otherWindow = WorkbenchShellModel()
-    model.navigateNext(after: nil, shellModel: otherWindow) { opened.append($0.id) }
+    model.navigate(after: nil, shellModel: otherWindow) { opened.append($0.id) }
     #expect(otherWindow.attentionTargetID == "a")
-    model.navigateNext(after: "c", shellModel: window) { opened.append($0.id) }
+    model.navigate(after: "c", shellModel: window) { opened.append($0.id) }
     #expect(window.attentionTargetID == "d")
     #expect(otherWindow.attentionTargetID == "a")
+    for expected in ["c", "b", "a", "d"] {
+      model.navigate(after: nil, forward: false, shellModel: window) { opened.append($0.id) }
+      #expect(opened.last == expected)
+      #expect(spoken.last == "Task \(expected), Permission needed · Bash")
+      #expect(window.attentionTargetID == expected)
+    }
     model.update(inputs: [], records: [:])
     let openedCount = opened.count
-    model.navigateNext(after: nil, shellModel: window) { opened.append($0.id) }
+    model.navigate(after: nil, shellModel: window) { opened.append($0.id) }
     #expect(opened.count == openedCount)
     #expect(window.attentionTargetID == nil)
     #expect(spoken.last == "No sessions need you")

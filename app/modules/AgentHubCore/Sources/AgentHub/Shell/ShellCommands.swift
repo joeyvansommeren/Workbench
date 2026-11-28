@@ -20,7 +20,8 @@ struct ShellCommandTarget {
   let resumeSessionByID: () -> Void
   let togglePalette: () -> Void
   let archiveCurrentSession: () -> Void
-  let nextAttention: () -> Void
+  let navigateAttention: (Bool) -> Void
+  let showKeyboardShortcuts: () -> Void
 }
 
 extension FocusedValues {
@@ -60,6 +61,12 @@ public struct ShellCommands: Commands {
       .disabled(shell == nil)
     }
 
+    CommandGroup(after: .help) {
+      Button(CommandPaletteCommand.keyboardShortcuts.title) { shell?.showKeyboardShortcuts() }
+        .keyboardShortcut(ShellShortcut.keyboardShortcuts)
+        .disabled(shell == nil)
+    }
+
     CommandMenu("Navigate") {
       ForEach(ShellDestination.allCases, id: \.self) { destination in
         destinationButton(destination)
@@ -67,10 +74,16 @@ public struct ShellCommands: Commands {
 
       Divider()
 
-      Button("Next session that needs you") {
-        shell?.nextAttention()
+      Button(CommandPaletteCommand.nextAttention.title) {
+        shell?.navigateAttention(true)
       }
       .keyboardShortcut(ShellShortcut.nextAttention)
+      .disabled(shell == nil)
+
+      Button(CommandPaletteCommand.previousAttention.title) {
+        shell?.navigateAttention(false)
+      }
+      .keyboardShortcut(ShellShortcut.previousAttention)
       .disabled(shell == nil)
 
       Button("Search…") {
