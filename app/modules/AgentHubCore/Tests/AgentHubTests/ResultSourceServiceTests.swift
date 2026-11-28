@@ -9,21 +9,59 @@ struct ResultSourceServiceTests {
     defer { fixture.remove() }
     let service = ResultSourceService()
     let head = try fixture.git("rev-parse", "HEAD")
+    let branch = try fixture.git("symbolic-ref", "--short", "HEAD")
     let original = await service.inspect(projectPath: fixture.root.path)
     #expect(original.identity != nil)
+    #expect(original.gitContent == .clean(
+      commit: head.trimmingCharacters(in: .newlines), branch: branch.trimmingCharacters(in: .newlines)))
     #expect(await service.inspect(projectPath: fixture.root.path) == original)
     try fixture.write("tracked", "changed\n")
     let tracked = await service.inspect(projectPath: fixture.root.path)
     #expect(tracked.identity != original.identity)
+    #expect(tracked.gitContent == .modified)
     try fixture.git("add", "tracked")
     let staged = await service.inspect(projectPath: fixture.root.path)
     #expect(staged.identity != tracked.identity)
+    #expect(staged.gitContent == .modified)
     try fixture.write("new", "first")
     let untracked = await service.inspect(projectPath: fixture.root.path)
     try fixture.write("new", "other") // Same byte count and same porcelain status.
     let edited = await service.inspect(projectPath: fixture.root.path)
     #expect(edited.identity != nil && edited.identity != untracked.identity)
     #expect(try fixture.git("rev-parse", "HEAD") == head)
+  }
+
+  @Test func ignoredGitlinkEditsCannotMasqueradeAsCleanOrVerifiedSource() async throws {
+    let fixture = try SourceGitFixture()
+    let component = try SourceGitFixture()
+    defer { fixture.remove(); component.remove() }
+    try fixture.git("-c", "protocol.file.allow=always", "submodule", "add", component.root.path, "component")
+    try fixture.git("commit", "-qm", "component")
+    try fixture.git("config", "submodule.component.ignore", "all")
+    let service = ResultSourceService()
+    let original = await service.inspect(projectPath: fixture.root.path)
+    #expect(original.identity != nil)
+    try fixture.write("component/tracked", "changed inside the submodule\n")
+    let edited = await service.inspect(projectPath: fixture.root.path)
+    #expect(edited.gitContent == .unknown)
+    #expect(edited.identity == nil)
+  }
+
+  @Test func assumeUnchangedAndMaterializedSkipWorktreePathsAreUnverified() async throws {
+    let fixture = try SourceGitFixture()
+    defer { fixture.remove() }
+    try fixture.git("update-index", "--assume-unchanged", "tracked")
+    try fixture.write("tracked", "modified without a status entry\n")
+    let service = ResultSourceService()
+    let hidden = await service.inspect(projectPath: fixture.root.path)
+    #expect(hidden.gitContent == .unknown)
+    #expect(hidden.identity == nil)
+
+    try fixture.git("update-index", "--no-assume-unchanged", "tracked")
+    try fixture.git("update-index", "--skip-worktree", "tracked")
+    let skipped = await service.inspect(projectPath: fixture.root.path)
+    #expect(skipped.gitContent == .unknown)
+    #expect(skipped.identity == nil)
   }
 
   @Test func stagedBytesAreCapturedEvenWhenWorkingBytesAndStatusStayTheSame() async throws {

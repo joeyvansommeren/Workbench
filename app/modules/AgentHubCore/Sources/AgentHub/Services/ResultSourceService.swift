@@ -2,9 +2,28 @@ import CryptoKit
 import Foundation
 
 struct ResultSourceSnapshot: Equatable, Sendable {
+  enum GitContent: Equatable, Sendable {
+    case unknown
+    case modified
+    case clean(commit: String, branch: String?)
+  }
+
   let worktreePath: String
   let repositoryPath: String
   let identity: String?
+  let gitContent: GitContent
+  let projectPath: String
+
+  init(
+    worktreePath: String, repositoryPath: String, identity: String?,
+    gitContent: GitContent = .unknown, projectPath: String? = nil
+  ) {
+    self.worktreePath = worktreePath
+    self.repositoryPath = repositoryPath
+    self.identity = identity
+    self.gitContent = gitContent
+    self.projectPath = projectPath ?? worktreePath
+  }
 }
 
 protocol ResultSourceInspecting: Sendable {
@@ -25,12 +44,28 @@ actor ResultSourceService: ResultSourceInspecting {
       path.hasSuffix("/.git") {
       repository = URL(fileURLWithPath: path).deletingLastPathComponent().path
     }
-    let unavailable = ResultSourceSnapshot(worktreePath: root, repositoryPath: repository, identity: nil)
-    guard let head = git(["rev-parse", "HEAD"], at: root),
-      let changes = git(["diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--"], at: root),
-      let staged = git(["diff", "--cached", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--"], at: root),
-      let status = git(["status", "--porcelain=v1", "-z", "--untracked-files=all"], at: root),
-      let untracked = git(["ls-files", "--others", "--exclude-standard", "-z"], at: root) else { return unavailable }
+    let unavailable = ResultSourceSnapshot(
+      worktreePath: root, repositoryPath: repository, identity: nil, projectPath: projectPath)
+    let headArguments = ["rev-parse", "--verify", "HEAD^{commit}"]
+    let diffOptions = ["--no-ext-diff", "--no-textconv", "--binary", "--ignore-submodules=none", "--submodule=short", "HEAD", "--"]
+    let statusArguments = ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"]
+    let untrackedArguments = ["ls-files", "--others", "--exclude-standard", "-z"]
+    let indexFlagsArguments = ["ls-files", "--sparse", "-v", "-z"]
+    let branchArguments = ["symbolic-ref", "--quiet", "HEAD"]
+    let branchRef = git(branchArguments, at: root)
+    guard let indexFlags = git(indexFlagsArguments, at: root), canInspectIndex(indexFlags, root: root),
+      let head = git(headArguments, at: root),
+      let changes = git(["diff"] + diffOptions, at: root),
+      let staged = git(["diff", "--cached"] + diffOptions, at: root),
+      let status = git(statusArguments, at: root),
+      let untracked = git(untrackedArguments, at: root)
+    else { return unavailable }
+    // Git represents arbitrary edits inside a submodule with the same -dirty marker.
+    let gitlinkLine = Data("+Subproject commit ".utf8)
+    let dirtySuffix = Data("-dirty".utf8)
+    guard !changes.split(separator: 10).contains(where: { line in
+      line.starts(with: gitlinkLine) && line.suffix(dirtySuffix.count).elementsEqual(dirtySuffix)
+    }) else { return unavailable }
     var digest = SHA256()
     for value in [Data(root.utf8), head, changes, staged, status] {
       digest.update(data: value)
@@ -55,13 +90,49 @@ actor ResultSourceService: ResultSourceInspecting {
     for (url, contents) in capturedFiles {
       guard (try? Data(contentsOf: url)) == contents else { return unavailable }
     }
-    guard git(["rev-parse", "HEAD"], at: root) == head,
-      git(["diff", "--cached", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--"], at: root) == staged,
-      git(["ls-files", "--others", "--exclude-standard", "-z"], at: root) == untracked,
-      git(["status", "--porcelain=v1", "-z", "--untracked-files=all"], at: root) == status,
-      git(["diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--"], at: root) == changes else { return unavailable }
-    return ResultSourceSnapshot(worktreePath: root, repositoryPath: repository,
-      identity: digest.finalize().map { String(format: "%02x", $0) }.joined())
+    guard git(headArguments, at: root) == head,
+      git(branchArguments, at: root) == branchRef,
+      git(["diff", "--cached"] + diffOptions, at: root) == staged,
+      git(untrackedArguments, at: root) == untracked,
+      git(statusArguments, at: root) == status,
+      git(["diff"] + diffOptions, at: root) == changes,
+      git(indexFlagsArguments, at: root) == indexFlags, canInspectIndex(indexFlags, root: root)
+    else { return unavailable }
+    let gitContent: ResultSourceSnapshot.GitContent
+    if status.isEmpty, changes.isEmpty, staged.isEmpty, untracked.isEmpty,
+      let commit = String(data: head, encoding: .utf8)?.trimmingCharacters(in: .newlines),
+      !commit.isEmpty
+    {
+      let prefix = "refs/heads/"
+      let ref = branchRef.flatMap { String(data: $0, encoding: .utf8) }?.trimmingCharacters(in: .newlines)
+      let branch = ref.flatMap { $0.hasPrefix(prefix) ? String($0.dropFirst(prefix.count)) : nil }
+      gitContent = .clean(commit: commit, branch: branch)
+    } else {
+      gitContent = .modified
+    }
+    return ResultSourceSnapshot(
+      worktreePath: root, repositoryPath: repository,
+      identity: digest.finalize().map { String(format: "%02x", $0) }.joined(),
+      gitContent: gitContent, projectPath: projectPath)
+  }
+
+  private func canInspectIndex(_ flags: Data, root: String) -> Bool {
+    for entry in flags.split(separator: 0) {
+      guard let flag = entry.first else { continue }
+      // Lowercase flags indicate assume-unchanged paths. Git can omit edits there.
+      if (97...122).contains(flag) { return false }
+      guard flag == 83 else { continue }  // S: skip-worktree.
+      guard let skipped = String(data: Data(entry.dropFirst(2)), encoding: .utf8) else { return false }
+      let path = URL(fileURLWithPath: root).appendingPathComponent(skipped).path
+      // Unmaterialized sparse paths are expected. A materialized skip-worktree path
+      // may change without Git including it in the signature.
+      if FileManager.default.fileExists(atPath: path)
+        || (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) != nil
+      {
+        return false
+      }
+    }
+    return true
   }
 
   private func git(_ arguments: [String], at path: String) -> Data? {

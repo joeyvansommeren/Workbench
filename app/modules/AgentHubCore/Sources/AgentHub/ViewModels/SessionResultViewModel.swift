@@ -33,17 +33,18 @@ final class SessionResultViewModel {
     observationGeneration += 1
     if let source {
       self.source = ResultSourceSnapshot(worktreePath: source.worktreePath,
-        repositoryPath: source.repositoryPath, identity: nil)
+        repositoryPath: source.repositoryPath, identity: nil, projectPath: source.projectPath)
     }
   }
 
   func load(projectPath: String) async {
+    invalidateSource()
     recipe = nil
     suggestedRecipe = nil
     let generation = observationGeneration
     let inspected = await sourceService.inspect(projectPath: projectPath)
     source = generation == observationGeneration ? inspected : ResultSourceSnapshot(
-      worktreePath: inspected.worktreePath, repositoryPath: inspected.repositoryPath, identity: nil)
+      worktreePath: inspected.worktreePath, repositoryPath: inspected.repositoryPath, identity: nil, projectPath: projectPath)
     do {
       if let source {
         recipe = try await recipeStore?.loadProjectLaunchRecipe(repositoryPath: source.repositoryPath)
@@ -67,7 +68,14 @@ final class SessionResultViewModel {
   }
 
   func save(_ definition: SessionResult, recipe: ProjectLaunchRecipe?, library: SessionResultLibrary) async -> Bool {
-    source = await sourceService.inspect(projectPath: definition.projectPath)
+    invalidateSource()
+    let generation = observationGeneration
+    let inspected = await sourceService.inspect(projectPath: definition.projectPath)
+    guard generation == observationGeneration else {
+      error = "The source changed while saving. Refresh the evidence and try again."
+      return false
+    }
+    source = inspected
     var result = definition
     result.revise(sourceIdentity: source?.identity)
     do {

@@ -35,6 +35,29 @@ private struct ResultTestSource: ResultSourceInspecting {
   }
 }
 
+private actor SuspendedResultSource: ResultSourceInspecting {
+  private var started: CheckedContinuation<Void, Never>?
+  private var response: CheckedContinuation<ResultSourceSnapshot, Never>?
+
+  func inspect(projectPath: String) async -> ResultSourceSnapshot {
+    await withCheckedContinuation { continuation in
+      response = continuation
+      started?.resume()
+      started = nil
+    }
+  }
+
+  func waitForInspection() async {
+    guard response == nil else { return }
+    await withCheckedContinuation { started = $0 }
+  }
+
+  func finish(with snapshot: ResultSourceSnapshot) {
+    response?.resume(returning: snapshot)
+    response = nil
+  }
+}
+
 @MainActor
 struct SessionResultViewModelTests {
   @Test func savedResultIsAvailableAfterRetryingAFailedRead() async {
@@ -117,6 +140,20 @@ struct SessionResultViewModelTests {
     model.invalidateSource()
     #expect(model.source?.identity == nil)
     #expect(model.source?.worktreePath == "/tmp/work")
+  }
+
+  @Test func activityDuringInspectionCannotRestoreEarlierEvidence() async {
+    let source = SuspendedResultSource()
+    let model = SessionResultViewModel(recipeStore: nil, sourceService: source)
+    let task = Task { await model.load(projectPath: "/tmp/work") }
+    await source.waitForInspection()
+    model.invalidateSource()
+    await source.finish(with: ResultSourceSnapshot(
+      worktreePath: "/tmp/work", repositoryPath: "/tmp/main", identity: "earlier content",
+      gitContent: .clean(commit: "earlier-head", branch: "feature")))
+    await task.value
+    #expect(model.source?.identity == nil)
+    #expect(model.source?.gitContent == ResultSourceSnapshot.GitContent.unknown)
   }
 
   @Test func editingAnAcceptedResultInvalidatesItsDecision() async throws {
