@@ -57,7 +57,23 @@ public protocol GitDiffServiceProtocol: Sendable {
   func findGitRoot(at path: String) async throws -> String
 }
 
-public actor GitDiffService: GitDiffServiceProtocol {
+/// Two immutable commit IDs, compared directly even when their histories diverge.
+public struct GitCommitDiffRange: Hashable, Sendable {
+  public let before: String
+  public let after: String
+
+  public init(before: String, after: String) {
+    self.before = before
+    self.after = after
+  }
+}
+
+public protocol GitCommitDiffServing: Sendable {
+  func changedFiles(at repoPath: String, commits: GitCommitDiffRange) async throws -> GitDiffState
+  func unifiedPatch(for file: GitDiffFileEntry, at repoPath: String, commits: GitCommitDiffRange) async throws -> String
+}
+
+public actor GitDiffService: GitDiffServiceProtocol, GitCommitDiffServing {
 
   /// Maximum time to wait for git commands (in seconds)
   private static let gitCommandTimeout: TimeInterval = 30.0
@@ -107,6 +123,22 @@ public actor GitDiffService: GitDiffServiceProtocol {
   }
 
   // MARK: - Public API
+
+  public func changedFiles(at repoPath: String, commits: GitCommitDiffRange) async throws -> GitDiffState {
+    try Task.checkCancellation()
+    let gitRoot = try await findGitRoot(at: repoPath)
+    return try LibGit2DiffBackend.changedFiles(
+      atGitRoot: gitRoot, mode: .branch, baseBranch: nil, renderPolicy: renderPolicy, commits: commits)
+  }
+
+  public func unifiedPatch(
+    for file: GitDiffFileEntry, at repoPath: String, commits: GitCommitDiffRange
+  ) async throws -> String {
+    try Task.checkCancellation()
+    let gitRoot = try await findGitRoot(at: repoPath)
+    return try LibGit2DiffBackend.unifiedPatch(
+      for: file, atGitRoot: gitRoot, mode: .branch, baseBranch: nil, renderPolicy: renderPolicy, commits: commits)
+  }
 
   // MARK: - Mode-Aware API
 

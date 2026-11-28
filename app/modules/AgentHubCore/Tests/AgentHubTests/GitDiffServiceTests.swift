@@ -63,6 +63,36 @@ struct GitDiffServiceTests {
     #expect(!payload.isLimitedContext)
   }
 
+  @Test("compares immutable commits across diverged branches independently of HEAD and local edits")
+  func comparesPinnedCommitTrees() async throws {
+    let fixture = try GitRepoFixture.create()
+    defer { fixture.cleanup() }
+
+    for (branch, text) in [("before", "older copy"), ("after", "newer copy")] {
+      try fixture.runGit("checkout", "-b", branch, "main")
+      try text.write(toFile: fixture.repoPath + "/README.md", atomically: true, encoding: .utf8)
+      try fixture.runGit("add", "README.md")
+      try fixture.runGit("commit", "-m", branch)
+    }
+    let commits = GitCommitDiffRange(
+      before: try fixture.runGit("rev-parse", "before"), after: try fixture.runGit("rev-parse", "after"))
+    try fixture.runGit("checkout", "main")
+    try "local copy".write(toFile: fixture.repoPath + "/README.md", atomically: true, encoding: .utf8)
+
+    let service = GitDiffService()
+    let state = try await service.changedFiles(at: fixture.repoPath, commits: commits)
+    #expect(state.files.map(\.relativePath) == ["README.md"])
+    let file = try #require(state.files.first)
+    let patch = try await service.unifiedPatch(for: file, at: fixture.repoPath, commits: commits)
+    #expect(patch.contains("-older copy"))
+    #expect(patch.contains("+newer copy"))
+    #expect(!patch.contains("local copy"))
+    await #expect(throws: GitDiffError.self) {
+      try await service.changedFiles(
+        at: fixture.repoPath, commits: GitCommitDiffRange(before: "before", after: commits.after))
+    }
+  }
+
   @Test("branch changes are scoped to the selected worktree", .disabled("headless-quarantine: temp-dir symlink path normalization (/var vs /private/var); see TestQuarantine.md"))
   func branchChangesAreScopedToSelectedWorktree() async throws {
     let fixture = try GitRepoFixture.create()

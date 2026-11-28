@@ -76,7 +76,8 @@ enum LibGit2DiffBackend {
     atGitRoot gitRoot: String,
     mode: DiffMode,
     baseBranch: String?,
-    renderPolicy: GitDiffRenderPolicy
+    renderPolicy: GitDiffRenderPolicy,
+    commits: GitCommitDiffRange? = nil
   ) throws -> GitDiffState {
     Self.initialize()
 
@@ -89,7 +90,8 @@ enum LibGit2DiffBackend {
       baseBranch: baseBranch,
       paths: [],
       renderPolicy: renderPolicy,
-      includeUntrackedContent: true
+      includeUntrackedContent: true,
+      commits: commits
     )
     defer { git_diff_free(diff) }
 
@@ -169,7 +171,8 @@ enum LibGit2DiffBackend {
     atGitRoot gitRoot: String,
     mode: DiffMode,
     baseBranch: String?,
-    renderPolicy: GitDiffRenderPolicy
+    renderPolicy: GitDiffRenderPolicy,
+    commits: GitCommitDiffRange? = nil
   ) throws -> String {
     Self.initialize()
 
@@ -182,7 +185,8 @@ enum LibGit2DiffBackend {
       baseBranch: baseBranch,
       paths: pathspecs(for: file),
       renderPolicy: renderPolicy,
-      includeUntrackedContent: true
+      includeUntrackedContent: true,
+      commits: commits
     )
     defer { git_diff_free(diff) }
 
@@ -217,7 +221,8 @@ private extension LibGit2DiffBackend {
     baseBranch: String?,
     paths: [String],
     renderPolicy: GitDiffRenderPolicy,
-    includeUntrackedContent: Bool
+    includeUntrackedContent: Bool,
+    commits: GitCommitDiffRange? = nil
   ) throws -> OpaquePointer {
     var options = git_diff_options()
     try check(git_diff_options_init(&options, UInt32(GIT_DIFF_OPTIONS_VERSION)), operation: "initialize diff options")
@@ -284,17 +289,18 @@ private extension LibGit2DiffBackend {
         return diff
 
       case .branch:
-        let branch = try resolvedBaseBranch(baseBranch)
-        let mergeBaseTree = try mergeBaseTree(repo: repo, baseBranch: branch)
-        defer { git_tree_free(mergeBaseTree) }
+        let beforeTree = try commits.map { try pinnedCommitTree($0.before, repo: repo) }
+          ?? mergeBaseTree(repo: repo, baseBranch: resolvedBaseBranch(baseBranch))
+        defer { git_tree_free(beforeTree) }
 
-        let headTree = try requiredHeadTree(repo)
-        defer { git_tree_free(headTree) }
+        let afterTree = try commits.map { try pinnedCommitTree($0.after, repo: repo) }
+          ?? requiredHeadTree(repo)
+        defer { git_tree_free(afterTree) }
 
         var diff: OpaquePointer?
         try check(
-          git_diff_tree_to_tree(&diff, repo, mergeBaseTree, headTree, &options),
-          operation: "diff merge-base to HEAD"
+          git_diff_tree_to_tree(&diff, repo, beforeTree, afterTree, &options),
+          operation: "diff commit trees"
         )
         guard let diff else {
           throw GitDiffError.gitCommandFailed("libgit2 did not return a branch diff")
@@ -347,6 +353,28 @@ private extension LibGit2DiffBackend {
     try check(git_commit_tree(&tree, commit), operation: "load HEAD tree")
     guard let tree else {
       throw GitDiffError.gitCommandFailed("libgit2 did not return HEAD tree")
+    }
+    return tree
+  }
+
+  /// Resolve an object ID directly. A branch or abbreviated ID cannot replace a reviewed commit.
+  static func pinnedCommitTree(_ id: String, repo: OpaquePointer) throws -> OpaquePointer {
+    guard id.utf8.count == 40, id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+      throw GitDiffError.gitCommandFailed("Commit comparison requires a full SHA-1 commit ID")
+    }
+    var oid = git_oid()
+    try check(git_oid_fromstr(&oid, id), operation: "parse commit ID")
+    var commit: OpaquePointer?
+    try check(git_commit_lookup(&commit, repo, &oid), operation: "look up reviewed commit")
+    guard let commit else {
+      throw GitDiffError.gitCommandFailed("libgit2 did not return the reviewed commit")
+    }
+    defer { git_commit_free(commit) }
+
+    var tree: OpaquePointer?
+    try check(git_commit_tree(&tree, commit), operation: "load reviewed commit tree")
+    guard let tree else {
+      throw GitDiffError.gitCommandFailed("libgit2 did not return the reviewed commit tree")
     }
     return tree
   }
