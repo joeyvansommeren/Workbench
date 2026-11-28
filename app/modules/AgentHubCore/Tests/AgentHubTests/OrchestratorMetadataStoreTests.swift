@@ -180,12 +180,73 @@ extension OrchestratorMetadataStoreTests {
     #expect(failures.map(\.operationID) == [unreadable.operationID, conflicting.operationID])
     #expect(failures.map(\.disposition) == [.unreadable, .rejected])
     #expect(try await reopened.pendingWorkflowAllocations() == [.unreadable(operationID: unreadable.operationID)])
+    #expect(try await reopened.pendingWorkflowAllocations(runID: unreadableRun.id)
+      == [.unreadable(operationID: unreadable.operationID)])
+    #expect(try await reopened.pendingWorkflowAllocations(runID: healthyRun.id).isEmpty)
     #expect(try await reopened.acknowledgedWorkflowAllocation(
       runID: healthy.runID, itemID: healthy.itemID) == healthy)
     #expect(try await workflows.ensureWorkflowAllocation(old).receipt.request == old)
     let (replacementRun, replacement) = try fixture.run()
     try await reopened.createOrchestratorRun(replacementRun)
     #expect(try await coordinator.allocate(replacement).receipt.request == replacement)
+  }
+
+  @Test("Pending allocations without a valid run ID prevent resume and dispatch", arguments: [false, true])
+  func unreadableAllocationOwnerBlocksProgress(nullOwner: Bool) async throws {
+    let fixture = try Fixture()
+    defer { fixture.cleanUp() }
+    let metadata = try SessionMetadataStore(path: fixture.metadataPath)
+    let workflows = try AgentWorkflowStore(path: fixture.workflowPath)
+    let (otherRun, otherRequest) = try fixture.run(issueID: "other")
+    let (run, request) = try fixture.run(issueID: "current")
+    try await metadata.createOrchestratorRun(otherRun)
+    try await metadata.createOrchestratorRun(run)
+    try await metadata.reserveWorkflowAllocation(otherRequest)
+    _ = try await OrchestratorAllocationCoordinator(metadata: metadata, workflows: workflows).allocate(request)
+    _ = try await metadata.applyOrchestratorEvent(.init(
+      id: UUID(), runID: run.id, expectedRevision: 0, command: .start(at: request.createdAt)))
+    let healthyResume = OrchestratorRunEvent(
+      id: UUID(), runID: run.id, expectedRevision: 1, command: .resumeAfterReconciliation)
+    #expect(try await metadata.pendingWorkflowAllocations(runID: run.id).isEmpty)
+    #expect(try await metadata.pendingWorkflowAllocations(runID: otherRun.id) == [.request(otherRequest)])
+    #expect(try await metadata.applyOrchestratorEvent(healthyResume) == .unchanged)
+
+    var configuration = Configuration()
+    configuration.foreignKeysEnabled = false
+    let corrupted = try DatabaseQueue(path: fixture.metadataPath, configuration: configuration)
+    try await corrupted.write { database in
+      if nullOwner {
+        // The current schema requires ownership. Relax that constraint in this fixture.
+        try database.execute(sql: """
+          ALTER TABLE orchestrator_operations RENAME TO original_operations;
+          CREATE TABLE orchestrator_operations AS SELECT * FROM original_operations;
+          DROP TABLE original_operations;
+          """)
+      }
+      let owner: String? = nullOwner ? nil : "damaged-run-id"
+      try database.execute(
+        sql: "UPDATE orchestrator_operations SET runID = ? WHERE id = ?",
+        arguments: [owner, otherRequest.operationID.uuidString])
+    }
+
+    let reopened = try SessionMetadataStore(path: fixture.metadataPath)
+    for scope in [run.id, otherRun.id] {
+      #expect(try await reopened.pendingWorkflowAllocations(runID: scope)
+        == [.unreadable(operationID: otherRequest.operationID)])
+    }
+    #expect(try await reopened.pendingWorkflowAllocations()
+      == [.unreadable(operationID: otherRequest.operationID)])
+    await #expect(throws: OrchestratorTransitionError.workRemains) {
+      try await reopened.applyOrchestratorEvent(.init(
+        id: UUID(), runID: run.id, expectedRevision: 1, command: .resumeAfterReconciliation))
+    }
+    let attempt = try request.attempt()
+    await #expect(throws: OrchestratorTransitionError.workRemains) {
+      try await reopened.applyOrchestratorEvent(request.event(
+        .beginDispatch(attempt, at: request.createdAt, activeImplementations: 0), revision: 0))
+    }
+    #expect(try await reopened.orchestratorRun(id: run.id)?.revision == 1)
+    #expect(try await reopened.orchestratorItems(runID: run.id).first?.attempt == nil)
   }
 
   @Test("A damaged receipt for the same workflow does not release the claim")

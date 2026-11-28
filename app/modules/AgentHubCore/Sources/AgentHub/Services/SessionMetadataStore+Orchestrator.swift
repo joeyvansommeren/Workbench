@@ -264,14 +264,15 @@ extension SessionMetadataStore: OrchestratorMetadataStoring {
   public func pendingWorkflowAllocations(runID: UUID?) async throws -> [PendingWorkflowAllocation] {
     try await dbQueue.read { db in
       let decoder = JSONDecoder()
-      let id = runID?.uuidString
-      return try Row.fetchAll(
+      let rows = try Row.fetchCursor(
         db, sql: """
           SELECT id, runID, itemID, request FROM orchestrator_operations
-          WHERE allocated = 0 AND rejected = 0 AND (? IS NULL OR runID = ?)
+          WHERE allocated = 0 AND rejected = 0
           ORDER BY rowid
-          """, arguments: [id, id]
-      ).map { row in
+          """)
+      var pending = [PendingWorkflowAllocation]()
+      while let row = try rows.next() {
+        guard Self.pendingAllocationMayBelong(row, to: runID) else { continue }
         let rawID: (any DatabaseValueConvertible)? = row["id"]
         let rawRequest: (any DatabaseValueConvertible)? = row["request"]
         let rawRunID: (any DatabaseValueConvertible)? = row["runID"]
@@ -282,9 +283,13 @@ extension SessionMetadataStore: OrchestratorMetadataStoring {
           request.operationID == operationID,
           request.runID.uuidString == rawRunID as? String,
           request.itemID.uuidString == rawItemID as? String
-        else { return .unreadable(operationID: operationID) }
-        return .request(request)
+        else {
+          pending.append(.unreadable(operationID: operationID))
+          continue
+        }
+        pending.append(.request(request))
       }
+      return pending
     }
   }
 
@@ -495,12 +500,22 @@ extension SessionMetadataStore: OrchestratorMetadataStoring {
   }
 
   private static func hasPendingAllocation(runID: UUID, in database: Database) throws -> Bool {
-    try Bool.fetchOne(
-      database, sql: """
-        SELECT EXISTS (
-          SELECT 1 FROM orchestrator_operations WHERE runID = ? AND allocated = 0 AND rejected = 0
-        )
-        """, arguments: [runID.uuidString]) ?? false
+    let rows = try Row.fetchCursor(
+      database,
+      sql: "SELECT runID FROM orchestrator_operations WHERE allocated = 0 AND rejected = 0")
+    while let row = try rows.next() {
+      if pendingAllocationMayBelong(row, to: runID) { return true }
+    }
+    return false
+  }
+
+  private static func pendingAllocationMayBelong(_ row: Row, to runID: UUID?) -> Bool {
+    let rawRunID: (any DatabaseValueConvertible)? = row["runID"]
+    // A damaged owner cannot be used to exclude the row from any run.
+    guard let runID, let storedID = rawRunID as? String,
+      let owner = UUID(uuidString: storedID)
+    else { return true }
+    return owner == runID
   }
 
   private static func claim(_ item: OrchestratorQueueItem, in db: Database) throws {
