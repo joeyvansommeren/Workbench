@@ -65,6 +65,31 @@ struct SessionReadCursorTests {
     #expect(await store.writes == [current])
   }
 
+  @Test("Placeholder activity and unavailable sources cannot advance the read cursor")
+  func observesOnlyRealSourceActivity() {
+    let activity = Date(timeIntervalSince1970: 30)
+    let placeholder = SessionMonitorState(lastActivityAt: activity)
+    let disconnected = SessionMonitorState(
+      lastActivityAt: activity, sessionStartedAt: activity, isSourceAvailable: false)
+    let observed = SessionMonitorState(lastActivityAt: activity, sessionStartedAt: activity)
+
+    #expect(SessionReadCursor.observed(provider: .claude, sessionID: "one", state: placeholder) == nil)
+    #expect(SessionReadCursor.observed(provider: .claude, sessionID: "one", state: disconnected) == nil)
+    #expect(SessionReadCursor.observed(provider: .claude, sessionID: "one", state: observed)
+      == SessionReadCursor(provider: .claude, sessionID: "one", activity: activity))
+  }
+
+  @Test("The same session and activity produce a new read identity on a workspace transition")
+  func workspaceHasASeparateVisibleReadTarget() {
+    let cursor = SessionReadCursor(
+      provider: .claude, sessionID: "one", activity: Date(timeIntervalSince1970: 20))
+    let session = SessionVisibleReadTarget(cursor: cursor, workspaceID: nil)
+    let firstWorkspace = SessionVisibleReadTarget(cursor: cursor, workspaceID: "first")
+    let secondWorkspace = SessionVisibleReadTarget(cursor: cursor, workspaceID: "second")
+    #expect(session != firstWorkspace)
+    #expect(firstWorkspace != secondWorkspace)
+  }
+
   @Test("A newer acknowledgement survives an in-flight older write")
   func overlappingWrites() async {
     let store = SuspendedWriteStore()

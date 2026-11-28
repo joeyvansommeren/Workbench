@@ -1,11 +1,32 @@
 import Foundation
 
 struct SessionReturnVisit {
-  let key: SessionReadCursorKey
-  let previousActivity: Date?
+  let entry: SessionReadCursor
+  let completedAtEntry: Date?
+  private var baseline: Baseline = .pending
 
-  func previousActivity(for key: SessionReadCursorKey) -> Date? {
-    self.key == key ? previousActivity : nil
+  private enum Baseline {
+    case pending
+    case observed(Date?)
+  }
+
+  init(entry: SessionReadCursor, completedAtEntry: Date?) {
+    self.entry = entry
+    self.completedAtEntry = completedAtEntry
+  }
+
+  mutating func observePreviousActivity(_ activity: Date?) {
+    guard case .pending = baseline else { return }
+    baseline = .observed(activity)
+  }
+
+  func activityLabel(for key: SessionReadCursorKey) -> String? {
+    guard entry.key == key, case .observed(let previousActivity?) = baseline,
+      entry.activity > previousActivity else { return nil }
+    if let completedAtEntry, completedAtEntry > previousActivity, completedAtEntry <= entry.activity {
+      return "The agent finished a turn since you last viewed this session."
+    }
+    return "New agent activity since you last viewed this session."
   }
 }
 
@@ -15,8 +36,8 @@ struct SessionTaskReturnPresentation: Equatable {
   let resultLabel: String?
 
   init?(
-    origin: SessionLaunchOrigin?, previousActivity: Date?, state: SessionMonitorState?,
-    result: SessionResult?, key: SessionReadCursorKey, projectPath: String
+    origin: SessionLaunchOrigin?, visit: SessionReturnVisit?, result: SessionResult?,
+    key: SessionReadCursorKey, projectPath: String
   ) {
     originLabel = origin.map { origin in
       switch origin.source {
@@ -25,17 +46,7 @@ struct SessionTaskReturnPresentation: Equatable {
       case .pullRequest: "GitHub · \(origin.displayName)"
       }
     }
-    if let previousActivity, let state, state.isSourceAvailable, state.sessionStartedAt != nil,
-      state.lastActivityAt > previousActivity
-    {
-      if let completed = state.turnProgress.lastCompletedAt, completed > previousActivity {
-        activityLabel = "The agent finished a turn since you last viewed this session."
-      } else {
-        activityLabel = "New agent activity since you last viewed this session."
-      }
-    } else {
-      activityLabel = nil
-    }
+    activityLabel = visit?.activityLabel(for: key)
     if let result, result.provider == key.provider, result.sessionID == key.sessionID,
       result.matches(projectPath: projectPath)
     {

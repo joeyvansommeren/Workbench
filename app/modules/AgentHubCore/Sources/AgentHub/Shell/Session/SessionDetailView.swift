@@ -84,23 +84,25 @@ struct SessionDetailView: View {
       stateModel.autoOpen.start(items: items.compactMap(autoOpenItem))
     }
     .task { await workspaceViewModel.load() }
-    .task(id: visibleReadCursor(navigationModel: navigationModel)) {
-      guard let cursor = visibleReadCursor(navigationModel: navigationModel), let agentHub else {
-        returnVisit = nil
-        return
+    .onChange(of: visibleReturnVisitKey(navigationModel: navigationModel)) { _, key in
+      if returnVisit?.entry.key != key { returnVisit = nil }
+    }
+    .task(id: visibleReadTarget(navigationModel: navigationModel)) {
+      guard let target = visibleReadTarget(navigationModel: navigationModel), let agentHub else { return }
+      if target.workspaceID == nil, returnVisit?.entry.key != target.cursor.key {
+        let state = viewModel(for: target.cursor.provider).monitorStates[target.cursor.sessionID]
+        returnVisit = SessionReturnVisit(
+          entry: target.cursor, completedAtEntry: state?.turnProgress.lastCompletedAt)
       }
       await SessionReadVisibility.acknowledge(
-        cursor, model: agentHub.sessionReadCursors,
+        target.cursor, model: agentHub.sessionReadCursors,
         beforeAcknowledging: { previousActivity in
-          guard navigationModel.selectedWorkspaceID == nil else {
-            returnVisit = nil
-            return
-          }
-          if returnVisit?.key != cursor.key {
-            returnVisit = SessionReturnVisit(key: cursor.key, previousActivity: previousActivity)
-          }
+          guard target.workspaceID == nil, returnVisit?.entry.key == target.cursor.key else { return }
+          returnVisit?.observePreviousActivity(previousActivity)
         },
-        current: { visibleReadCursor(navigationModel: navigationModel) })
+        current: {
+          visibleReadTarget(navigationModel: navigationModel) == target ? target.cursor : nil
+        })
     }
     .task(id: pendingCIFailureRequestID) { await consumeCIFailureActionRequest() }
     .onChange(of: agentHub?.globalSessionSelectionRouter.selectionRequest?.id) { _, _ in
@@ -127,13 +129,24 @@ struct SessionDetailView: View {
     }
   }
 
-  private func visibleReadCursor(navigationModel: SessionNavigationModel) -> SessionReadCursor? {
+  private func presentsSession(navigationModel: SessionNavigationModel) -> Bool {
+    shellModel.destination == .sessions
+      && navigationModel.selectedModuleLandingPath == nil
+      && navigationModel.workflowComparisonState.presentedComparison == nil
+  }
+
+  private func visibleReturnVisitKey(navigationModel: SessionNavigationModel) -> SessionReadCursorKey? {
+    guard presentsSession(navigationModel: navigationModel), navigationModel.selectedWorkspaceID == nil,
+      let item = selectedItem(navigationModel: navigationModel), !item.isPending else { return nil }
+    return SessionReadCursorKey(provider: item.providerKind, sessionID: item.session.id)
+  }
+
+  private func visibleReadTarget(navigationModel: SessionNavigationModel) -> SessionVisibleReadTarget? {
     guard SessionReadVisibility.isActive(scenePhase: scenePhase, controlActiveState: controlActiveState),
-      shellModel.destination == .sessions,
-      navigationModel.selectedModuleLandingPath == nil,
-      navigationModel.workflowComparisonState.presentedComparison == nil else { return nil }
+      presentsSession(navigationModel: navigationModel) else { return nil }
     let item: ProjectableSessionItem?
-    if let workspaceID = navigationModel.selectedWorkspaceID {
+    let workspaceID = navigationModel.selectedWorkspaceID
+    if let workspaceID {
       guard let workspace = workspaceViewModel.workspace(id: workspaceID),
         let snapshot = try? workspace.decodedSnapshot(),
         let linked = SessionReadVisibility.activeLinkedSession(snapshot) else { return nil }
@@ -141,9 +154,11 @@ struct SessionDetailView: View {
     } else {
       item = selectedItem(navigationModel: navigationModel)
     }
-    guard let item, !item.isPending,
-      let activity = viewModel(for: item.providerKind).monitorStates[item.session.id]?.lastActivityAt else { return nil }
-    return SessionReadCursor(provider: item.providerKind, sessionID: item.session.id, activity: activity)
+    guard let item, !item.isPending, let cursor = SessionReadCursor.observed(
+      provider: item.providerKind, sessionID: item.session.id,
+      state: viewModel(for: item.providerKind).monitorStates[item.session.id])
+    else { return nil }
+    return SessionVisibleReadTarget(cursor: cursor, workspaceID: workspaceID)
   }
 
   private var emptyState: some View {
@@ -448,8 +463,7 @@ private struct SessionDetailContent: View {
     let key = SessionReadCursorKey(provider: providerKind, sessionID: session.id)
     return SessionTaskReturnPresentation(
       origin: viewModel.sessionOrigins[session.id],
-      previousActivity: returnVisit?.previousActivity(for: key),
-      state: state,
+      visit: returnVisit,
       result: hubProvider?.sessionResultLibrary.records[item.id],
       key: key, projectPath: session.projectPath)
   }
@@ -978,6 +992,11 @@ private struct ClaudeThemeHintBanner: View {
   }
 }
 
+
+struct SessionVisibleReadTarget: Equatable {
+  let cursor: SessionReadCursor
+  let workspaceID: String?
+}
 
 enum SessionReadVisibility {
   static func isActive(scenePhase: ScenePhase, controlActiveState: ControlActiveState) -> Bool {

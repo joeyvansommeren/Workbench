@@ -10,37 +10,50 @@ struct SessionTaskReturnPresentationTests {
 
   @Test func showsLinkedTaskAndEvidenceSinceTheEarlierReadMarker() {
     let latest = firstSeen.addingTimeInterval(10)
-    var turn = SessionTurnProgress()
-    turn.complete(at: latest, hasResponse: false)
-    let state = SessionMonitorState(
-      lastActivityAt: latest, sessionStartedAt: firstSeen, turnProgress: turn)
+    let entry = SessionReadCursor(provider: key.provider, sessionID: key.sessionID, activity: latest)
+    var visit = SessionReturnVisit(entry: entry, completedAtEntry: latest)
+    visit.observePreviousActivity(firstSeen)
     let origin = SessionLaunchOrigin(
       source: .linear, accountID: "work", sourceID: "task", key: "TES-281", title: "Resume work")
     var result = SessionResult(provider: key.provider, sessionID: key.sessionID, projectPath: projectPath)
     result.decision = .accepted
     let summary = SessionTaskReturnPresentation(
-      origin: origin, previousActivity: firstSeen, state: state,
-      result: result, key: key, projectPath: projectPath)
+      origin: origin, visit: visit, result: result, key: key, projectPath: projectPath)
 
     #expect(summary?.originLabel == "Linear · TES-281 Resume work")
     #expect(summary?.activityLabel == "The agent finished a turn since you last viewed this session.")
     #expect(summary?.resultLabel == "Recorded decision · Acceptance saved")
   }
 
-  @Test func excludesUnrelatedResultAndUnverifiedActivity() {
-    let latest = firstSeen.addingTimeInterval(10)
-    let unavailable = SessionMonitorState(
-      lastActivityAt: latest, sessionStartedAt: firstSeen, isSourceAvailable: false)
+  @Test func excludesResultFromAnotherProvider() {
     let result = SessionResult(provider: .codex, sessionID: key.sessionID, projectPath: projectPath)
     #expect(SessionTaskReturnPresentation(
-      origin: nil, previousActivity: firstSeen, state: unavailable,
-      result: result, key: key, projectPath: projectPath) == nil)
+      origin: nil, visit: nil, result: result, key: key, projectPath: projectPath) == nil)
   }
 
   @Test func priorActivityBelongsToTheProviderAndSessionViewed() {
-    let visit = SessionReturnVisit(key: key, previousActivity: firstSeen)
-    #expect(visit.previousActivity(for: key) == firstSeen)
-    #expect(visit.previousActivity(for: .init(provider: .codex, sessionID: key.sessionID)) == nil)
-    #expect(visit.previousActivity(for: .init(provider: key.provider, sessionID: "two")) == nil)
+    let entry = SessionReadCursor(
+      provider: key.provider, sessionID: key.sessionID, activity: firstSeen.addingTimeInterval(10))
+    var visit = SessionReturnVisit(entry: entry, completedAtEntry: nil)
+    visit.observePreviousActivity(firstSeen)
+    #expect(visit.activityLabel(for: key) == "New agent activity since you last viewed this session.")
+    #expect(visit.activityLabel(for: .init(provider: .codex, sessionID: key.sessionID)) == nil)
+    #expect(visit.activityLabel(for: .init(provider: key.provider, sessionID: "two")) == nil)
+  }
+
+  @Test func laterActivityDoesNotExtendTheCapturedVisit() {
+    let initial = SessionReadCursor(provider: key.provider, sessionID: key.sessionID, activity: firstSeen)
+    var visit = SessionReturnVisit(entry: initial, completedAtEntry: nil)
+    let later = SessionReadCursor(
+      provider: key.provider, sessionID: key.sessionID, activity: firstSeen.addingTimeInterval(10))
+    // The stored baseline can finish loading after later activity arrives.
+    visit.observePreviousActivity(firstSeen)
+    visit.observePreviousActivity(later.activity)
+    #expect(visit.activityLabel(for: key) == nil)
+    #expect(visit.entry == initial)
+    // A return after leaving before a later update is acknowledged can report that update.
+    var reopened = SessionReturnVisit(entry: later, completedAtEntry: later.activity)
+    reopened.observePreviousActivity(firstSeen)
+    #expect(reopened.activityLabel(for: key) == "The agent finished a turn since you last viewed this session.")
   }
 }

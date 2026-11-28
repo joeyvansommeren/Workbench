@@ -5,6 +5,13 @@ struct SessionReadCursor: Equatable, Sendable {
   let sessionID: String
   let activity: Date
   var key: SessionReadCursorKey { .init(provider: provider, sessionID: sessionID) }
+
+  static func observed(
+    provider: SessionProviderKind, sessionID: String, state: SessionMonitorState?
+  ) -> SessionReadCursor? {
+    guard let state, state.isSourceAvailable, state.sessionStartedAt != nil else { return nil }
+    return SessionReadCursor(provider: provider, sessionID: sessionID, activity: state.lastActivityAt)
+  }
 }
 
 struct SessionReadCursorKey: Hashable, Sendable {
