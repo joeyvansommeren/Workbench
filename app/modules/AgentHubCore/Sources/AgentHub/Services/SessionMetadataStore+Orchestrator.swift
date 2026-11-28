@@ -103,6 +103,11 @@ extension SessionMetadataStore: OrchestratorMetadataStoring {
         guard try !Self.hasPendingAllocation(runID: run.id, in: db) else {
           throw OrchestratorTransitionError.workRemains
         }
+      case .resumeAfterReconciliation:
+        guard try !Self.hasPendingAllocation(runID: run.id, in: db) else {
+          throw OrchestratorTransitionError.workRemains
+        }
+        items = []
       default:
         items = []
       }
@@ -142,6 +147,9 @@ extension SessionMetadataStore: OrchestratorMetadataStoring {
           operation.request.branchRunID == attempt.branchRunID,
           operation.request.implementerProvider.rawValue.utf8.elementsEqual(attempt.provider.rawValue.utf8)
         else { throw OrchestratorMetadataError.allocationPending(initialOperationID) }
+        guard try !Self.hasPendingAllocation(runID: run.id, in: db) else {
+          throw OrchestratorTransitionError.workRemains
+        }
 
         let activeCount = try Self.orchestratorItems(runID: run.id, in: db)
           .count(where: { $0.id != item.id && $0.state.holdsDispatchSlot })
@@ -252,14 +260,16 @@ extension SessionMetadataStore: OrchestratorMetadataStoring {
     }
   }
 
-  public func pendingWorkflowAllocations() async throws -> [PendingWorkflowAllocation] {
+  public func pendingWorkflowAllocations(runID: UUID?) async throws -> [PendingWorkflowAllocation] {
     try await dbQueue.read { db in
       let decoder = JSONDecoder()
+      let id = runID?.uuidString
       return try Row.fetchAll(
         db, sql: """
           SELECT id, runID, itemID, request FROM orchestrator_operations
-          WHERE allocated = 0 AND rejected = 0 ORDER BY rowid
-          """
+          WHERE allocated = 0 AND rejected = 0 AND (? IS NULL OR runID = ?)
+          ORDER BY rowid
+          """, arguments: [id, id]
       ).map { row in
         let rawID: (any DatabaseValueConvertible)? = row["id"]
         let rawRequest: (any DatabaseValueConvertible)? = row["request"]

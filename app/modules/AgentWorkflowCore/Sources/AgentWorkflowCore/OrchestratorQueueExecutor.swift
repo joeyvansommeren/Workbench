@@ -46,6 +46,7 @@ public actor OrchestratorQueueExecutor: OrchestratorQueueExecuting {
       let items = try await metadata.orchestratorItems(runID: runID)
       let decision = dispatchDecision(run, items: items)
       guard decision == .allowed else { return .suspended(decision) }
+      guard try await journalAllowsDispatch(runID: runID) else { return .suspended(.runNeedsAttention) }
       let outcome = try await nextEligible(items, run: run)
       try await confirmPauseWhenIdle(runID: runID)
       return outcome
@@ -64,6 +65,7 @@ public actor OrchestratorQueueExecutor: OrchestratorQueueExecuting {
       }
       let decision = dispatchDecision(run, items: items)
       guard decision == .allowed else { return .suspended(decision) }
+      guard try await journalAllowsDispatch(runID: runID) else { return .suspended(.runNeedsAttention) }
       guard try await workers.observe(attempt: attempt, session: item.session) == .stopped else {
         try await requireAttention(.reconciliationRequired, runID: runID)
         throw OrchestratorExecutionError.unresolvedWork
@@ -149,7 +151,14 @@ public actor OrchestratorQueueExecutor: OrchestratorQueueExecuting {
         try await apply(.clearAttention, to: verified)
         verified = try await run(runID)
       }
-      if verified.state == .paused { try await apply(.resumeAfterReconciliation, to: verified) }
+      if verified.state == .paused {
+        do {
+          try await apply(.resumeAfterReconciliation, to: verified)
+        } catch OrchestratorTransitionError.workRemains {
+          try await requireAttention(.reconciliationRequired, runID: runID)
+          throw OrchestratorExecutionError.unresolvedWork
+        }
+      }
       if try await run(runID).state == .running, admissionEpoch[runID] == epoch {
         admittedRuns.insert(runID)
       }
@@ -221,6 +230,14 @@ public actor OrchestratorQueueExecutor: OrchestratorQueueExecuting {
     if ![.stopped, .completed].contains(current.state), current.attention != reason {
       try await apply(.requireAttention(reason), to: current)
     }
+  }
+
+  private func journalAllowsDispatch(runID: UUID) async throws -> Bool {
+    guard try await metadata.pendingWorkflowAllocations(runID: runID).isEmpty else {
+      try await requireAttention(.reconciliationRequired, runID: runID)
+      return false
+    }
+    return true
   }
 
   func apply(_ command: OrchestratorRunCommand, to run: OrchestratorRun) async throws {

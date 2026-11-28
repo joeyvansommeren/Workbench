@@ -55,9 +55,14 @@ extension OrchestratorQueueExecutor {
     let active = items.count(where: { $0.state.holdsDispatchSlot })
     // The metadata transaction validates revision, claim, and the live dispatch
     // count again before granting this operation the launch slot.
-    try await apply(
-      retry ? .retry(attempt, at: clock.now(), activeImplementations: active)
-        : .beginDispatch(attempt, at: clock.now(), activeImplementations: active), to: item)
+    do {
+      try await apply(
+        retry ? .retry(attempt, at: clock.now(), activeImplementations: active)
+          : .beginDispatch(attempt, at: clock.now(), activeImplementations: active), to: item)
+    } catch OrchestratorTransitionError.workRemains {
+      try await requireAttention(.reconciliationRequired, runID: current.id)
+      return .suspended(.runNeedsAttention)
+    }
     try await launch(
       .init(attempt: attempt, plan: preparation.plan, snapshot: preparation.snapshot))
     return .attempted(itemID: item.id, attemptID: attempt.id)

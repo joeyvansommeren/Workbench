@@ -18,11 +18,18 @@ public protocol OrchestratorMetadataStoring: Sendable {
   func applyOrchestratorEvent(_ event: OrchestratorItemEvent) async throws
     -> OrchestratorTransitionResult
   func reserveWorkflowAllocation(_ request: WorkflowAllocationRequest) async throws
-  func pendingWorkflowAllocations() async throws -> [PendingWorkflowAllocation]
+  /// Scope by the persisted run ID, including rows whose request cannot be decoded.
+  func pendingWorkflowAllocations(runID: UUID?) async throws -> [PendingWorkflowAllocation]
   func acknowledgedWorkflowAllocation(runID: UUID, itemID: UUID) async throws
     -> WorkflowAllocationRequest?
   func completeWorkflowAllocation(_ receipt: WorkflowAllocationReceipt) async throws
   func rejectWorkflowAllocation(_ request: WorkflowAllocationRequest) async throws
+}
+
+extension OrchestratorMetadataStoring {
+  public func pendingWorkflowAllocations() async throws -> [PendingWorkflowAllocation] {
+    try await pendingWorkflowAllocations(runID: nil)
+  }
 }
 
 public enum OrchestratorMetadataError: Error, Equatable, Sendable {

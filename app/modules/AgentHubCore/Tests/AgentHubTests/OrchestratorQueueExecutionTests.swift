@@ -110,6 +110,45 @@ struct OrchestratorQueueExecutionTests {
     #expect(await fixture.workers.launches.count == 1)
   }
 
+  @Test("An unreadable journal blocks its persisted run without blocking another run",
+    arguments: [true, false])
+  func unreadableJournalIsRunScoped(paused: Bool) async throws {
+    let fixture = try DispatchFixture()
+    defer { fixture.cleanUp() }
+    let corrupted = try fixture.makeRun(issueIDs: ["corrupted", "otherwise-eligible"])
+    let healthy = try fixture.makeRun(issueIDs: ["independent"])
+    let executor = fixture.executor()
+    for run in [corrupted, healthy] {
+      try await fixture.metadata.createOrchestratorRun(run)
+      try await executor.start(runID: run.id)
+    }
+    let operationID = try await fixture.reserveUnreadableAllocation(
+      run: corrupted, selected: corrupted.selection[0], payloadRunID: healthy.id)
+    #expect(try await fixture.metadata.pendingWorkflowAllocations(runID: corrupted.id)
+      == [.unreadable(operationID: operationID)])
+    #expect(try await fixture.metadata.pendingWorkflowAllocations(runID: healthy.id).isEmpty)
+
+    if paused {
+      try await executor.pause(runID: corrupted.id)
+    } else {
+      #expect(try await executor.executeNext(runID: corrupted.id) == .suspended(.runNeedsAttention))
+    }
+    await #expect(throws: OrchestratorExecutionError.unresolvedWork) {
+      try await executor.resume(runID: corrupted.id)
+    }
+    let current = try await fixture.metadata.orchestratorRun(id: corrupted.id)
+    #expect(current?.state == (paused ? .paused : .running))
+    #expect(current?.attention == .reconciliationRequired)
+    #expect(try await fixture.metadata.orchestratorItems(runID: corrupted.id).map(\.state) == [.queued, .queued])
+    #expect(await fixture.workers.launches.isEmpty)
+
+    try await executor.pause(runID: healthy.id)
+    try await executor.resume(runID: healthy.id)
+    _ = try await executor.executeNext(runID: healthy.id)
+    #expect(try await fixture.item(healthy.id, healthy.selection[0].id).state == .running)
+    #expect(await fixture.workers.launches.count == 1)
+  }
+
   @Test("A reused PID cannot clear an unresolved stop or trigger a replacement worker")
   func stopWaitsForVerifiedQuiescence() async throws {
     let fixture = try DispatchFixture()
@@ -157,6 +196,34 @@ struct OrchestratorQueueExecutionTests {
 }
 
 extension OrchestratorQueueExecutionTests {
+  @Test("A pending journal row introduced during dispatch prevents attempt creation")
+  func journalAppearsWhileVerifyingSource() async throws {
+    let fixture = try DispatchFixture()
+    defer { fixture.cleanUp() }
+    let run = try fixture.makeRun(issueIDs: ["first", "corrupted"])
+    try await fixture.metadata.createOrchestratorRun(run)
+    let gate = FixtureAwaitGate()
+    await fixture.source.holdSecondRead(at: gate)
+    let executor = fixture.executor()
+    try await executor.start(runID: run.id)
+
+    let dispatch = Task { try await executor.executeNext(runID: run.id) }
+    await gate.waitForArrival()
+    do {
+      _ = try await fixture.reserveUnreadableAllocation(
+        run: run, selected: run.selection[1], payloadRunID: UUID())
+    } catch {
+      await gate.open()
+      throw error
+    }
+    await gate.open()
+
+    #expect(try await dispatch.value == .suspended(.runNeedsAttention))
+    #expect(try await fixture.item(run.id, run.selection[0].id).attempt == nil)
+    #expect(try await fixture.metadata.orchestratorRun(id: run.id)?.attention == .reconciliationRequired)
+    #expect(await fixture.workers.launches.isEmpty)
+  }
+
   @Test("Launch rechecks remote revision after allocation without starting a changed ticket")
   func changedRevision() async throws {
     let fixture = try DispatchFixture()
@@ -389,6 +456,32 @@ private struct DispatchFixture {
   func binding(for item: OrchestratorQueueItem) throws -> OrchestratorWorkerBinding {
     let attempt = try #require(item.attempt)
     return .init(pendingLaunchID: attempt.pendingLaunchID, session: try #require(item.session))
+  }
+
+  func reserveUnreadableAllocation(run: OrchestratorRun, selected: OrchestratorSelectedIssue,
+    payloadRunID: UUID) async throws -> UUID
+  {
+    let operationID = UUID()
+    let providers = try #require(run.providers)
+    let repository = try #require(selected.repository)
+    let request = try WorkflowAllocationRequest(
+      operationID: operationID, runID: run.id, itemID: selected.id, issue: selected.issue,
+      ticketRunID: UUID(), branchRunID: UUID(), ticketCreatedEventID: UUID(),
+      branchCreatedEventID: UUID(), ticketKey: selected.issue.issueID,
+      repositoryPath: repository.repositoryPath, worktreePath: "/repos/worker-\(selected.id.uuidString)",
+      branchName: "worker/\(selected.id.uuidString)", baseBranch: repository.baseBranch,
+      baseCommitID: "base", coordinatorProvider: providers.coordinator,
+      implementerProvider: providers.implementer, reviewerProvider: providers.reviewer, createdAt: start)
+    try await metadata.reserveWorkflowAllocation(request)
+    let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(request))
+    var payload = try #require(object as? [String: Any])
+    payload["runID"] = payloadRunID.uuidString
+    let changed = try JSONSerialization.data(withJSONObject: payload)
+    try await metadataQueue.write { database in
+      try database.execute(sql: "UPDATE orchestrator_operations SET request = ? WHERE id = ?",
+        arguments: [changed, operationID.uuidString])
+    }
+    return operationID
   }
 }
 

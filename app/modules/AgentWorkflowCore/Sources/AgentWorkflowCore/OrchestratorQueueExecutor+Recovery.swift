@@ -99,8 +99,11 @@ extension OrchestratorQueueExecutor {
 
   private func settleAllocations(runID: UUID) async throws -> Bool {
     var resolved = true
-    for pending in try await metadata.pendingWorkflowAllocations() {
-      guard case .request(let request) = pending, request.runID == runID else { continue }
+    for pending in try await metadata.pendingWorkflowAllocations(runID: runID) {
+      guard case .request(let request) = pending, request.runID == runID else {
+        resolved = false
+        continue
+      }
       do {
         try await allocations.allocate(request)
       } catch OrchestratorMetadataError.allocationRejected {
