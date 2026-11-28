@@ -86,9 +86,9 @@ final class SessionResultViewModel {
         if let validatedRecipe {
           let workingPath = try validatedRecipe.workingPath(in: source.worktreePath)
           if !validatedRecipe.destination.isEmpty {
-            _ = try ProjectLaunchRecipe.destinationURL(
-              validatedRecipe.destination, projectPath: source.worktreePath,
-              relativeTo: validatedRecipe.filePathBase == .worktreeRoot ? nil : workingPath)
+            _ = try ProjectLaunchRecipe.savedDestinationURL(
+              validatedRecipe.destination, projectPath: source.worktreePath, workingPath: workingPath,
+              filePathBase: validatedRecipe.filePathBase)
           }
         }
       }

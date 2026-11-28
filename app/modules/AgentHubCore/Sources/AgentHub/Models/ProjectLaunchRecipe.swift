@@ -53,14 +53,17 @@ struct ProjectLaunchRecipe: Codable, Equatable, Sendable {
   static func savedDestinationURL(
     _ value: String, projectPath: String, workingPath: String, filePathBase: ResultFilePathBase?
   ) throws -> URL {
-    let preferred = try destinationURL(
-      value, projectPath: projectPath, relativeTo: filePathBase == .worktreeRoot ? nil : workingPath)
     // Legacy records may predate or postdate the change to recipe-relative paths.
-    guard filePathBase == nil, preferred.isFileURL,
+    guard filePathBase == nil, ResultFilePathBase.applies(to: value),
       let rootRelative = try? destinationURL(value, projectPath: projectPath),
-      rootRelative.path != preferred.path, FileManager.default.fileExists(atPath: rootRelative.path)
-    else { return preferred }
-    guard !FileManager.default.fileExists(atPath: preferred.path) else {
+      FileManager.default.fileExists(atPath: rootRelative.path)
+    else {
+      return try destinationURL(
+        value, projectPath: projectPath, relativeTo: filePathBase == .worktreeRoot ? nil : workingPath)
+    }
+    if let recipeRelative = try? destinationURL(value, projectPath: projectPath, relativeTo: workingPath),
+      recipeRelative.path != rootRelative.path, FileManager.default.fileExists(atPath: recipeRelative.path)
+    {
       throw ResultLaunchError.ambiguousFilePath
     }
     return rootRelative

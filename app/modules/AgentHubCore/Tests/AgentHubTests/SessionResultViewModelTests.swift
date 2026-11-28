@@ -452,6 +452,41 @@ struct LaunchRecipeRecoveryTests {
     #expect(model.error == nil)
   }
 
+  @Test func unmarkedRecipeCanRecoverARootFileWhenTheOtherCandidateEscapes() async throws {
+    let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let root = fixture.appendingPathComponent("worktree")
+    let working = root.appendingPathComponent("web")
+    try FileManager.default.createDirectory(at: working, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: fixture) }
+    let rootFile = root.appendingPathComponent("result.html")
+    let outsideFile = fixture.appendingPathComponent("outside.html")
+    try Data().write(to: rootFile)
+    try Data().write(to: outsideFile)
+    try FileManager.default.createSymbolicLink(
+      at: working.appendingPathComponent("result.html"), withDestinationURL: outsideFile)
+
+    let store = ResultTestStore()
+    let library = SessionResultLibrary(store: store)
+    let opener = ResultTestOpener()
+    let model = SessionResultViewModel(recipeStore: store, sourceService: ResultTestSource(identity: "source"),
+      opener: opener)
+    let result = SessionResult(provider: .codex, sessionID: "s", projectPath: root.path)
+    var recipe = ProjectLaunchRecipe(repositoryPath: "/tmp/main", workingSubdirectory: "web", destination: "result.html")
+    recipe.filePathBase = nil
+    #expect(await model.save(result, recipe: recipe, library: library))
+
+    await model.open(result: result)
+    #expect(opener.urls.map(\.path) == [rootFile.resolvingSymlinksInPath().path])
+    #expect(model.error == nil)
+
+    recipe.filePathBase = .recipeDirectory
+    #expect(!(await model.save(result, recipe: recipe, library: library)))
+    try FileManager.default.removeItem(at: rootFile)
+    await model.open(result: result)
+    #expect(model.error == ResultLaunchError.outsideWorkspace.localizedDescription)
+    #expect(opener.urls.count == 1)
+  }
+
   @Test func ambiguousRecipeAndAlternativeWaitForAnExplicitSavedChoice() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let working = root.appendingPathComponent("web")
@@ -480,6 +515,8 @@ struct LaunchRecipeRecoveryTests {
     await model.open(result: result, destination: alternative)
     #expect(model.error == ResultLaunchError.ambiguousFilePath.localizedDescription)
     #expect(opener.urls.isEmpty)
+    #expect(!(await model.save(result, recipe: recipe, library: library)))
+    #expect(model.error == ResultLaunchError.ambiguousFilePath.localizedDescription)
 
     recipe.filePathBase = .worktreeRoot
     result.filePathBase = .recipeDirectory
